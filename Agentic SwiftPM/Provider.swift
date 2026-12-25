@@ -1,13 +1,27 @@
 import Foundation
 import Security
 
+/// Apple's own models, run by the system instead of a web service.
+nonisolated enum AppleMode: String, Codable, CaseIterable {
+  case device, cloud
+  var title: String { self == .device ? "Apple On-Device" : "Apple Cloud" }
+  var address: String { self == .device ? "this device" : "Apple Private Cloud Compute" }
+}
+
 nonisolated struct Provider: Codable, Equatable {
   var custom = false
   var base = "https://api.openai.com/v1"
   var model = ""
   static let flash = "deepseek-v4.1-flash"
-  var name: String { custom ? model : Self.flash }
-  var address: String { custom ? base : "https://opencode.ai/inference/go/openai/v1" }
+  /// Optional so that settings saved by earlier versions still load.
+  var apple: AppleMode?
+  var name: String { apple?.title ?? (custom ? model : Self.flash) }
+  var address: String {
+    apple?.address ?? (custom ? base : "https://opencode.ai/inference/go/openai/v1")
+  }
+  var needsKey: Bool { apple == nil && !custom }
+  /// Nothing leaves the iPad, so no consent is needed to send a chat here.
+  var staysOnDevice: Bool { apple == .device }
   var query: [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "AgenticSwiftPM",
@@ -15,6 +29,7 @@ nonisolated struct Provider: Codable, Equatable {
     ]
   }
   func key() -> String {
+    guard apple == nil else { return "" }
     var q = query
     q[kSecReturnData as String] = true
     var item: CFTypeRef?
@@ -184,7 +199,7 @@ struct Client {
   private func requestReply(_ messages: [JSON], tools: [JSON], progress: (Int) -> Void) async throws
     -> JSON
   {
-    guard provider.custom || !key.isEmpty else {
+    guard !provider.needsKey || !key.isEmpty else {
       throw Issue("Add your AI key in Settings to start chatting.")
     }
     var request = URLRequest(url: try provider.endpoint(), timeoutInterval: idleTimeout)
@@ -255,6 +270,7 @@ struct Client {
   }
 
   func test() async throws {
+    if let mode = provider.apple { return try await AppleAgent.test(mode) }
     let tools = [Self.tool("lookup", "Get test code.", [])]
     var messages: [JSON] = [
       ["role": "user", "content": "Call lookup once. Then return the exact code you receive."]

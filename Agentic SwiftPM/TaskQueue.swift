@@ -6,7 +6,7 @@ extension Workspace {
     let last =
       waiting.last { $0.chat == chat.id }?.provider.address
       ?? (current?.chat == chat.id ? current?.provider.address : nil) ?? chat.data.lastAddress
-    return last != nil && last != provider.address
+    return !provider.staysOnDevice && last != nil && last != provider.address
   }
 
   @discardableResult
@@ -44,10 +44,10 @@ extension Workspace {
   func advance() {
     guard mayRun, !running, paused == nil, current == nil, let next = waiting.first else { return }
     // A locked iPad hides the key. Leave the task waiting until the student is back.
-    if !foreground && !next.provider.custom && next.provider.key().isEmpty { return }
+    if !foreground && next.provider.needsKey && next.provider.key().isEmpty { return }
     current = waiting.removeFirst()
     if let previous = owner.data.lastAddress, let task = current,
-      previous != task.provider.address, !task.approvedTransfer
+      previous != task.provider.address, !task.approvedTransfer, !task.provider.staysOnDevice
     {
       current?.failure =
         "Queue order changed. Confirm sharing chat context and project files with \(task.provider.address)."
@@ -155,7 +155,10 @@ extension Workspace {
         }
       }
     }
-    if let data = task.turn, let pending = try JSONSerialization.jsonObject(with: data) as? [JSON] {
+    // Apple tasks keep their finished tool calls in `turn` instead of chat messages.
+    if task.provider.apple == nil, let data = task.turn,
+      let pending = try JSONSerialization.jsonObject(with: data) as? [JSON]
+    {
       // A resumed replace must be based on the exact file that was read.
       for (path, version) in task.readVersions ?? [:] {
         guard let text = try await disk.read(path),
@@ -203,6 +206,10 @@ extension Workspace {
           + pictures.map { ["type": "image_url", "image_url": ["url": "picture:" + $0]] as JSON }
       }
       messages.append(["role": "user", "content": content])
+    }
+    if let mode = task.provider.apple {
+      try await runApple(task, mode: mode, messages: messages, tools: tools)
+      return
     }
     var step = task.step
     while step < 32 {

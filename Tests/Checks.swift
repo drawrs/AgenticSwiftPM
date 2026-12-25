@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 import ImageIO
 
 @main struct Checks {
@@ -61,6 +62,56 @@ import ImageIO
     space.deleteChat(fork)
     try require(!FileManager.default.fileExists(atPath: file.path), "unused pictures deleted")
   }
+  static func apple(_ root: URL, storage: URL) async throws {
+    let old = try JSONDecoder().decode(
+      Provider.self,
+      from: Data(#"{"custom":false,"base":"https://api.openai.com/v1","model":""}"#.utf8))
+    try require(old == Provider() && old.needsKey, "old settings still load")
+    let device = Provider(apple: .device)
+    let cloud = Provider(apple: .cloud)
+    try require(
+      !device.needsKey && !cloud.needsKey && device.key().isEmpty && device.address != cloud.address,
+      "Apple needs no key")
+    let space = Workspace(root, access: Access(root), storage: storage)
+    let chat = space.chats[0]
+    chat.data.lastAddress = Provider().address
+    try require(
+      !space.needsConsent(chat, device) && space.needsConsent(chat, cloud),
+      "only leaving the device asks for consent")
+
+    for definition in Client.tools + [Client.reviewTool] {
+      _ = try AppleTool(definition) { _, _ in "" }
+    }
+    print("PASS Apple tool schemas")
+
+    typealias Entry = History.Entry
+    func text(_ value: String) -> [History.Segment] { [.text(.init(content: value))] }
+    func output(_ id: String, _ value: String) -> Entry {
+      .toolOutput(.init(id: id, toolName: "read_file", segments: text(value)))
+    }
+    let call = History.ToolCall(
+      id: "1", toolName: "read_file", arguments: GeneratedContent("x"))
+    let long = String(repeating: "x", count: 5000)
+    let entries: [Entry] = [
+      .prompt(.init(segments: text("first"))), .response(.init(assetIDs: [], segments: text(long))),
+      .prompt(.init(segments: text("second"))), .toolCalls(.init([call])), output("1", long),
+      output("2", "latest"),
+    ]
+    let trimmed = AppleAgent.trim(entries, to: 3000)
+    try require(
+      trimmed.count == 4 && AppleAgent.size(trimmed[2]) < 1000 && trimmed[3] == entries[5],
+      "history trimmed to fit, latest result kept")
+    try require(AppleAgent.trim(entries, to: .max) == entries, "roomy history left alone")
+    let record = try AppleAgent.record("read_file", ["path": "A.swift"], "body")
+    let data = try JSONEncoder().encode(History(entries: record))
+    let decoded = try JSONDecoder().decode(History.self, from: data)
+    guard case .toolCalls(let calls) = decoded.first, case .toolOutput(let result) = decoded.last
+    else { throw Issue("record lost") }
+    try require(
+      calls.first?.id == result.id
+        && (try calls.first?.arguments.value(String.self, forProperty: "path")) == "A.swift",
+      "finished tool call can be saved and resumed")
+  }
   static func main() async throws {
     try require(Change.diff("a\nb\nc", "a\nd\nc") == ["  Line 2", "- b", "+ d"], "net line diff")
     let fm = FileManager.default
@@ -110,6 +161,7 @@ import ImageIO
       try await pictures(root, storage: tmp.appendingPathComponent("Pictures"), port: port)
     }
     try wording()
+    try await apple(root, storage: tmp.appendingPathComponent("Apple"))
     let run = UUID()
     let path = "ContentView.swift"
     let doc = space.selected!

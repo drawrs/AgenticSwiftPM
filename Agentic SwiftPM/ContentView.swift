@@ -364,6 +364,16 @@ struct SettingsView: View {
   @State private var works = false
   @State private var testing = false
   @State private var advanced: Bool
+  private enum Service: Hashable { case go, apple, custom }
+  private var service: Binding<Service> {
+    Binding(
+      get: { provider.apple != nil ? .apple : provider.custom ? .custom : .go },
+      set: {
+        provider.apple = $0 == .apple ? .device : nil
+        provider.custom = $0 == .custom
+        result = ""
+      })
+  }
   @Environment(\.dismiss) var dismiss
   init(provider: Provider, commit: @escaping (Provider) -> Void) {
     _provider = State(initialValue: provider)
@@ -374,42 +384,76 @@ struct SettingsView: View {
     NavigationStack {
       Form {
         Section {
-          HStack {
-            SecureField("Paste your key here", text: $key)
-            PasteButton(payloadType: String.self) { text in
-              key = (text.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            }.buttonBorderShape(.capsule)
-          }
+          Picker("AI service", selection: service) {
+            Text("OpenCode Go").tag(Service.go)
+            Text("Apple").tag(Service.apple)
+            Text("Custom").tag(Service.custom)
+          }.pickerStyle(.segmented)
         } header: {
-          Text("AI key")
-        } footer: {
-          Text(
-            provider.custom
-              ? "Use the key for the service in Advanced. It is stored securely on this device."
-              : "Use an OpenCode Go key from your teacher or your own account. It is stored securely on this device. Never share it or put it in your code."
-          )
+          Text("AI service")
+        }
+        if let mode = provider.apple {
+          Section {
+            Picker(
+              "Runs on",
+              selection: Binding(get: { mode }, set: { provider.apple = $0 })
+            ) {
+              Text("On-device").tag(AppleMode.device)
+              Text("Cloud").tag(AppleMode.cloud)
+            }.pickerStyle(.segmented)
+            if let problem = AppleAgent.problem(mode) {
+              Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            } else {
+              Label("Ready. No key needed.", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+            }
+          } footer: {
+            Text(
+              mode == .device
+                ? "Private and works offline. Nothing leaves this device. Best for short questions and small changes."
+                : "Apple's larger model, run on Private Cloud Compute. Needs the internet and has a daily limit."
+            )
+          }
+        } else {
+          Section {
+            HStack {
+              SecureField("Paste your key here", text: $key)
+              PasteButton(payloadType: String.self) { text in
+                key = (text.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+              }.buttonBorderShape(.capsule)
+            }
+          } header: {
+            Text("AI key")
+          } footer: {
+            Text(
+              provider.custom
+                ? "Use the key for the service in Advanced. It is stored securely on this device."
+                : "Use an OpenCode Go key from your teacher or your own account. It is stored securely on this device. Never share it or put it in your code."
+            )
+          }
         }
         Section {
           Button(testing ? "Checking…" : "Check Connection") { check() }
-            .disabled(testing || (!provider.custom && key.isEmpty))
+            .disabled(testing || (provider.needsKey && key.isEmpty))
           if !result.isEmpty {
             Label(result, systemImage: works ? "checkmark.circle.fill" : "exclamationmark.triangle")
               .foregroundStyle(works ? .green : .orange)
           }
         } footer: {
-          Text("Sends two tiny test messages without your project. This may use a little credit.")
+          Text(
+            provider.apple == nil
+              ? "Sends two tiny test messages without your project. This may use a little credit."
+              : "Asks the model a tiny test question without your project.")
         }
-        Section {
-          DisclosureGroup("Advanced", isExpanded: $advanced) {
-            Picker("AI service", selection: $provider.custom) {
-              Text("OpenCode Go").tag(false)
-              Text("Custom").tag(true)
-            }
-            if provider.custom {
-              TextField("Base URL including /v1", text: $provider.base).keyboardType(.URL)
-              TextField("Model ID", text: $provider.model)
-            } else {
-              LabeledContent("Model", value: Provider.flash)
+        if provider.apple == nil {
+          Section {
+            DisclosureGroup("Advanced", isExpanded: $advanced) {
+              if provider.custom {
+                TextField("Base URL including /v1", text: $provider.base).keyboardType(.URL)
+                TextField("Model ID", text: $provider.model)
+              } else {
+                LabeledContent("Model", value: Provider.flash)
+              }
             }
           }
         }
@@ -419,14 +463,17 @@ struct SettingsView: View {
           result = ""
         }
         .onChange(of: key) { _, _ in result = "" }
+        .onChange(of: provider.custom) { _, custom in if custom { advanced = true } }
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
           ToolbarItem(placement: .confirmationAction) {
             Button("Save") {
               do {
-                _ = try provider.endpoint()
-                try provider.store(key)
+                if provider.apple == nil {
+                  _ = try provider.endpoint()
+                  try provider.store(key)
+                }
                 commit(provider)
                 dismiss()
               } catch {

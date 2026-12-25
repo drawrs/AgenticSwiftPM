@@ -320,7 +320,7 @@ struct ChatPane: View {
   }
   func submit(_ target: Conversation) {
     let value = target.data.provider ?? provider
-    if !value.custom && value.key().isEmpty {
+    if value.needsKey && value.key().isEmpty {
       needsKey = true
       return
     }
@@ -468,7 +468,7 @@ struct ChatPane: View {
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }.accessibilityLabel("What the AI should do: " + chat.data.mode.title)
-        if provider.custom {
+        if provider != Provider() {
           Menu {
             ForEach([Provider(), provider], id: \.address) { item in
               Toggle(
