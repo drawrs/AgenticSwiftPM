@@ -1,0 +1,243 @@
+import CryptoKit
+import Foundation
+
+nonisolated struct Issue: LocalizedError {
+  let errorDescription: String?
+  init(_ message: String) { errorDescription = message }
+}
+
+nonisolated struct Change: Codable, Identifiable {
+  let id: UUID
+  let run: UUID
+  let path: String
+  let before: String?
+  let after: String
+  var pending: Bool
+}
+
+nonisolated struct Hit: Identifiable {
+  let path: String
+  let line: Int
+  let text: String
+  var id: String { "\(path):\(line)" }
+}
+
+actor Project {
+  nonisolated let root: URL
+  private let journal: URL
+  private let fm = FileManager.default
+  private var history = [Change]()
+  private let limit = 1_000_000
+
+  init(_ url: URL, storage: URL = .applicationSupportDirectory) {
+    root = url.standardizedFileURL
+    let key = SHA256.hash(data: Data(root.path.utf8)).map { String(format: "%02x", $0) }.joined()
+    journal = storage.appendingPathComponent("Checkpoints/\(key).json")
+  }
+
+  static func packages(in folder: URL) throws -> [URL] {
+    try FileManager.default.contentsOfDirectory(
+      at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey], options: .skipsHiddenFiles
+    )
+    .filter {
+      $0.pathExtension.lowercased() == "swiftpm"
+        && (try? $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false
+    }
+    .sorted { $0.lastPathComponent < $1.lastPathComponent }
+  }
+
+  private func allowed(_ name: String) -> Bool {
+    let n = name.lowercased()
+    return !n.isEmpty && !n.hasPrefix(".") && !n.contains("\\") && !n.contains(":")
+      && !n.contains("/") && !n.contains("\0")
+      && !["build", "deriveddata", "node_modules", "pods", "vendor", "xcuserdata", "__macosx"]
+        .contains(n)
+      && ![
+        ".env", "secret", "credential", "authkey", "keychain", "private-key", "api-key",
+        "service-account", "id_dsa", "id_ecdsa", "kubeconfig", "keystore", "entitlements",
+        "provisionprofile", "password", "privatekey", "private_key", "apikey", "api_key", "token",
+        "googleservice-info", "auth.json", "id_rsa", "id_ed25519", "serviceaccount",
+      ].contains(where: n.contains)
+      && ![
+        "swiftpm", "p8", "p7b", "p7c", "pfx", "pem", "key", "p12", "cer", "der", "crt",
+        "mobileprovision", "keystore", "env", "jks", "gpg", "xcconfig", "app", "framework",
+        "xcframework", "xcodeproj",
+      ].contains((n as NSString).pathExtension)
+  }
+
+  // Validate every component again for each operation, including undo.
+  private func checked(_ path: String, folder: Bool = false) throws -> URL {
+    guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+      throw Issue("Project location changed.")
+    }
+    let parts = path.components(separatedBy: "/")
+    guard parts.allSatisfy(allowed), parts.count <= 64 else {
+      throw Issue("Excluded or invalid path.")
+    }
+    var url = root
+    for (index, part) in parts.enumerated() {
+      url.appendPathComponent(part)
+      let last = index == parts.count - 1
+      if let attrs = try? fm.attributesOfItem(atPath: url.path) {
+        let type = attrs[.type] as? FileAttributeType
+        guard type == (last && !folder ? .typeRegular : .typeDirectory),
+          type != .typeRegular || (attrs[.referenceCount] as? NSNumber)?.intValue == 1
+        else { throw Issue("Links and special files are excluded.") }
+      } else if !last || folder {
+        throw Issue("Folder unavailable.")
+      }
+    }
+    guard url.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/")
+    else { throw Issue("Outside the project.") }
+    return url
+  }
+
+  func load() throws -> [Change] {
+    guard root.pathExtension.lowercased() == "swiftpm",
+      try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false,
+      try read("Package.swift") != nil
+    else { throw Issue("Choose a .swiftpm project containing Package.swift.") }
+    if fm.fileExists(atPath: journal.path) {
+      history = try JSONDecoder().decode([Change].self, from: Data(contentsOf: journal))
+    }
+    // A crash before the coordinated write leaves the original content intact.
+    // A crash after it leaves the new content on disk. Never guess for a third version.
+    var reconciled = history
+    for item in history where item.pending {
+      let actual = try read(item.path)
+      if actual == item.before {
+        reconciled.removeAll { $0.id == item.id }
+      } else if actual == item.after, let i = reconciled.firstIndex(where: { $0.id == item.id }) {
+        reconciled[i].pending = false
+      }
+    }
+    if history.contains(where: \.pending) { try persist(reconciled) }
+    return history
+  }
+
+  func paths() throws -> [String] {
+    var found = [String]()
+    func walk(_ prefix: String, _ dir: URL) throws {
+      for name in try fm.contentsOfDirectory(atPath: dir.path) where allowed(name) {
+        try Task.checkCancellation()
+        let path = prefix + name
+        if let child = try? checked(path, folder: true) {
+          try walk(path + "/", child)
+        } else if (try? checked(path)) != nil {
+          found.append(path)
+        }
+      }
+    }
+    try walk("", root)
+    return found.sorted()
+  }
+
+  func search(_ query: String) throws -> [Hit] {
+    var hits = [Hit]()
+    for path in try paths() {
+      try Task.checkCancellation()
+      guard let body = try? read(path) else { continue }
+      for (i, line) in body.components(separatedBy: "\n").enumerated()
+      where line.localizedCaseInsensitiveContains(query) {
+        hits.append(Hit(path: path, line: i + 1, text: String(line.prefix(180))))
+        if hits.count == 100 { return hits }
+      }
+    }
+    return hits
+  }
+
+  private func contents(_ url: URL) throws -> String? {
+    guard fm.fileExists(atPath: url.path) else { return nil }
+    let file = try FileHandle(forReadingFrom: url)
+    defer { try? file.close() }
+    let data = try file.read(upToCount: limit + 1) ?? Data()
+    guard data.count <= limit, !data.contains(0), let body = String(data: data, encoding: .utf8)
+    else { throw Issue("Only UTF-8 text up to 1 MB is supported.") }
+    return body
+  }
+
+  func read(_ path: String) throws -> String? {
+    let target = try checked(path)
+    var error: NSError?
+    var result: Result<String?, Error>?
+    NSFileCoordinator().coordinate(readingItemAt: target, options: [], error: &error) { url in
+      result = Result {
+        guard url.standardizedFileURL.path == target.path else {
+          throw Issue("File moved. Reopen the project.")
+        }
+        _ = try self.checked(path)
+        return try self.contents(url)
+      }
+    }
+    if let error { throw error }
+    guard let result else { throw Issue("Could not access the file.") }
+    return try result.get()
+  }
+
+  private func persist(_ next: [Change]) throws {
+    try fm.createDirectory(
+      at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try JSONEncoder().encode(next).write(to: journal, options: [.atomic, .completeFileProtection])
+    history = next
+  }
+  func changes() -> [Change] { history }
+
+  // Journal the intent before modifying a coordinated file. A pending entry
+  // can be reconciled against both versions after an interrupted save.
+  func save(
+    _ path: String, from old: String?, to new: String?, run: UUID? = nil, undo: UUID? = nil,
+    force: Bool = false
+  ) throws {
+    let target = try checked(path)
+    guard (new?.utf8.count ?? 0) <= limit, new?.contains("\0") != true else {
+      throw Issue("Invalid or oversized text.")
+    }
+    var error: NSError?
+    var failure: Error?
+    NSFileCoordinator().coordinate(
+      writingItemAt: target, options: new == nil ? .forDeleting : [], error: &error
+    ) { url in
+      do {
+        try Task.checkCancellation()
+        guard url.standardizedFileURL.path == target.path else {
+          throw Issue("Project moved. Reopen it.")
+        }
+        _ = try self.checked(path)
+        let actual = try self.contents(url)
+        if undo != nil && actual == new {
+          try self.persist(self.history.filter { $0.id != undo })
+          return
+        }
+        guard force || actual == old else {
+          throw Issue("\(path) changed elsewhere. Kept the current version.")
+        }
+        if let run, let new {
+          guard !self.history.contains(where: \.pending) else {
+            throw Issue("An earlier write was interrupted. Undo or reopen this project first.")
+          }
+          try self.persist(
+            self.history + [
+              Change(id: UUID(), run: run, path: path, before: actual, after: new, pending: true)
+            ])
+        }
+        if let new {
+          try Data(new.utf8).write(to: url, options: .atomic)
+        } else if actual != nil {
+          try self.fm.removeItem(at: url)
+        }
+        if run != nil {
+          var next = self.history
+          next[next.count - 1].pending = false
+          try self.persist(next)
+        }
+        if let undo { try self.persist(self.history.filter { $0.id != undo }) }
+      } catch { failure = error }
+    }
+    if let error { throw error }
+    if let failure { throw failure }
+  }
+
+  func keep(_ path: String, run: UUID) throws {
+    try persist(history.filter { $0.run != run || $0.path != path })
+  }
+}
