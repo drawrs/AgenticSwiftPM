@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 private struct Bubble: Identifiable {
@@ -32,7 +33,11 @@ struct ChatPane: View {
   @State private var picker = false
   @State private var needsKey = false
   @State private var fileSearch = ""
+  @State private var photos = false
+  @State private var images = false
+  @State private var picked: [PhotosPickerItem] = []
   @FocusState private var typing: Bool
+  @State private var cursor: TextSelection?
   private var model: Provider { chat.data.provider ?? provider }
   private var mine: Bool { space.current?.chat == chat.id }
   private var mention: String? {
@@ -79,8 +84,39 @@ struct ChatPane: View {
         Button("Cancel", role: .cancel) {}
       } message: { destination in
         Text(
-          "\(destination.name) at \(destination.address) will receive recent messages, your prompt, attachments and requested project files."
+          "\(destination.name) at \(destination.address) will receive recent messages, your prompt, attachments, pictures and requested project files."
         )
+      }
+      .photosPicker(
+        isPresented: $photos, selection: $picked, maxSelectionCount: Workspace.pictureLimit,
+        matching: .images
+      )
+      .onChange(of: picked) { _, items in
+        guard !items.isEmpty else { return }
+        picked = []
+        addPictures(
+          items.map { item in
+            {
+              guard let data = try await item.loadTransferable(type: Data.self) else {
+                throw Issue("Couldn't load that photo.")
+              }
+              return data
+            }
+          })
+      }
+      .fileImporter(
+        isPresented: $images, allowedContentTypes: [.image], allowsMultipleSelection: true
+      ) { result in
+        do {
+          addPictures(
+            try result.get().map { url in
+              {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                return try Data(contentsOf: url)
+              }
+            })
+        } catch { space.error = error.localizedDescription }
       }
       .sheet(isPresented: $picker) {
         NavigationStack {
@@ -202,7 +238,15 @@ struct ChatPane: View {
   func message(_ entry: Entry) -> some View {
     VStack(alignment: entry.role == "user" ? .trailing : .leading, spacing: 6) {
       if entry.role == "user" {
-        ForEach(entry.attachments ?? []) { Label($0.label, systemImage: "doc").font(.caption) }
+        ForEach(entry.attachments?.filter { $0.image == nil } ?? []) {
+          Label($0.label, systemImage: "doc").font(.caption)
+        }
+        let pictures = entry.attachments?.compactMap(\.image) ?? []
+        if !pictures.isEmpty {
+          HStack {
+            ForEach(pictures, id: \.self) { PictureThumbnail(url: space.pictureURL($0), side: 120) }
+          }
+        }
         Text(verbatim: entry.text).textSelection(.enabled).padding(13).background(
           Color.accentColor.opacity(0.14), in: .rect(cornerRadius: 18))
       } else {
@@ -290,13 +334,56 @@ struct ChatPane: View {
     }
     if space.enqueue(target, provider: value) { follow = true }
   }
+  private var sendable: Bool {
+    !chat.data.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      || chat.data.attachments.contains { $0.image != nil }
+  }
+  private func addPictures(_ loads: [() async throws -> Data]) {
+    let target = chat
+    Task {
+      do {
+        for load in loads { try await space.addPicture(load(), to: target) }
+      } catch { space.error = error.localizedDescription }
+    }
+  }
+  private func pastePicture() {
+    guard let data = UIPasteboard.general.image?.pngData() else {
+      space.error = "There is no picture to paste. Copy one first."
+      return
+    }
+    addPictures([{ data }])
+  }
+  private func chooseFile() {
+    fileSearch = ""
+    picker = true
+  }
+  private func remove(_ file: Attachment) {
+    chat.data.attachments.removeAll { $0.id == file.id }
+    if space.persist(), let image = file.image { space.discardPictures([image]) }
+  }
   func send() {
+    guard sendable else { return }
     if let path = mention, space.files.contains(path) { attach(path) }
     if let command = Behavior.command(in: chat.data.draft) {
       chat.data.mode = command.mode
       chat.data.draft = command.prompt
     }
     submit(chat)
+  }
+  private func insertNewLine() {
+    var text = chat.data.draft
+    var range = text.endIndex..<text.endIndex
+    // The app can change the draft itself, so ignore a selection that no longer fits.
+    if case .selection(let selected) = cursor?.indices, selected.upperBound <= text.endIndex,
+      let start = selected.lowerBound.samePosition(in: text),
+      let end = selected.upperBound.samePosition(in: text)
+    {
+      range = start..<end
+    }
+    let offset = text.distance(from: text.startIndex, to: range.lowerBound) + 1
+    text.replaceSubrange(range, with: "\n")
+    chat.data.draft = text
+    cursor = TextSelection(insertionPoint: text.index(text.startIndex, offsetBy: offset))
   }
   var composer: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -319,22 +406,53 @@ struct ChatPane: View {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack {
             ForEach(chat.data.attachments) { file in
-              Button(file.label, systemImage: "xmark") {
-                chat.data.attachments.removeAll { $0.id == file.id }
-                space.persist()
-              }.font(.caption).buttonStyle(.bordered).accessibilityLabel("Remove " + file.label)
+              if let image = file.image {
+                Button { remove(file) } label: {
+                  PictureThumbnail(url: space.pictureURL(image), side: 64)
+                    .overlay(alignment: .topTrailing) {
+                      Image(systemName: "xmark.circle.fill").font(.title3)
+                        .foregroundStyle(.white, .black.opacity(0.6)).padding(3)
+                    }
+                }.buttonStyle(.plain).accessibilityLabel("Remove picture")
+              } else {
+                Button(file.label, systemImage: "xmark") { remove(file) }
+                  .font(.caption).buttonStyle(.bordered).accessibilityLabel("Remove " + file.label)
+              }
             }
           }
         }
       }
-      TextField("Describe what you want", text: $chat.data.draft, axis: .vertical)
+      TextField("Describe what you want", text: $chat.data.draft, selection: $cursor, axis: .vertical)
         .focused($typing).lineLimit(1...7).textFieldStyle(.plain).padding(.horizontal, 4)
+        // On a hardware keyboard, Enter sends and Shift-Enter adds a line at the cursor.
+        // The on-screen Return key has no Shift version, so it keeps adding lines.
+        .onKeyPress(.return, phases: .down) { press in
+          switch press.modifiers.intersection([.shift, .command, .option, .control]) {
+          case []: send()
+          case .shift:
+            insertNewLine()
+          default: return .ignored
+          }
+          return .handled
+        }
+        // The system also ends editing on a hardware Return, so keep the cursor in the field.
+        .onSubmit { typing = true }
       HStack(spacing: 6) {
-        Button("Add file", systemImage: "plus") {
-          fileSearch = ""
-          picker = true
-        }.labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
-          .keyboardShortcut("i", modifiers: [.command, .shift])
+        Menu {
+          Button("Photo", systemImage: "photo") { photos = true }
+          Button("Picture from Files", systemImage: "folder") { images = true }
+          Button("Paste Picture", systemImage: "doc.on.clipboard") { pastePicture() }
+          Button("Project File", systemImage: "doc") { chooseFile() }
+        } label: {
+          Label("Add file or picture", systemImage: "plus").labelStyle(.iconOnly)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        // A shortcut inside a closed menu does not fire, so it has its own invisible button.
+        .background {
+          Button("Choose a project file") { chooseFile() }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .opacity(0).accessibilityHidden(true)
+        }
         Menu {
           ForEach(Behavior.allCases, id: \.self) { mode in
             Toggle(
@@ -375,8 +493,29 @@ struct ChatPane: View {
         .labelStyle(.iconOnly).fontWeight(.semibold)
         .buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large)
         .keyboardShortcut(.return, modifiers: .command)
-        .disabled(chat.data.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(!sendable)
       }.dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }.padding(12).glassEffect(.regular, in: .rect(cornerRadius: 26))
+  }
+}
+
+private struct PictureThumbnail: View {
+  let url: URL
+  let side: CGFloat
+  @State private var image: UIImage?
+  var body: some View {
+    Group {
+      if let image {
+        Image(uiImage: image).resizable().scaledToFill()
+      } else {
+        Image(systemName: "photo").foregroundStyle(.secondary)
+      }
+    }
+    .frame(width: side, height: side).background(.fill.tertiary)
+    .clipShape(.rect(cornerRadius: 12))
+    .accessibilityElement().accessibilityLabel("Attached picture")
+    .task(id: url) {
+      image = await UIImage(contentsOfFile: url.path)?.byPreparingForDisplay()
+    }
   }
 }

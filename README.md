@@ -20,12 +20,15 @@ Open `Agentic SwiftPM.xcodeproj` in Xcode and run the Agentic SwiftPM scheme on 
 
 Type `/ask`, `/plan`, `/build` or `/check` followed by a space and a message. `/agent` and `/review` still work. Type `@` and choose a file, or use the plus button. In Code, select text and use **Explain This** or **Attach**. This captures the exact selected text, even before saving. The AI flags outdated excerpts. The editor autosaves after a short delay.
 
+The plus button can also attach up to four pictures to a message: from Photos, from Files, or a copied one. They are shrunk before sending, and location and camera details are removed. The AI service must accept images. Do not share photos of people or anything showing personal details.
+
 **Run** saves open files and hands the project to the system. If an **Open in** menu appears, choose Swift Playgrounds, then tap Run; other apps cannot start it for you.
 
 | Keyboard shortcut | Action |
 | --- | --- |
 | Command-N | New chat |
-| Command-Return | Send message |
+| Return or Command-Return | Send message |
+| Shift-Return | New line in the message (Return on the on-screen keyboard) |
 | Command-Shift-I | Choose a file |
 | Command-Option-B / Command-Option-R | Toggle sidebar / side panel |
 | Command-S | Save the current file |

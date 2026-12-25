@@ -69,7 +69,9 @@ struct Attachment: Codable, Identifiable {
   var excerpt: String?
   var offset: Int?
   var line: Int?
-  var label: String { path + (line.map { ":\($0)" } ?? "") }
+  /// File name of an attached picture. `path` is empty for pictures.
+  var image: String?
+  var label: String { image != nil ? "Picture" : path + (line.map { ":\($0)" } ?? "") }
 }
 
 enum Step {
@@ -194,9 +196,11 @@ extension Workspace {
   }
   func deleteChat(_ chat: Conversation) {
     guard !pendingWork(chat) else { return }
+    let pictures = (chat.data.attachments + chat.data.entries.flatMap { $0.attachments ?? [] })
+      .compactMap(\.image)
     chats.removeAll { $0.id == chat.id }
     if chats.isEmpty { chats.append(Conversation()) }
-    persist()
+    if persist() { discardPictures(pictures) }
   }
   func label(_ run: UUID) -> String {
     for chat in chats {

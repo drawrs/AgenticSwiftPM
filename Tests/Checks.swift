@@ -1,9 +1,65 @@
 import Foundation
+import ImageIO
 
 @main struct Checks {
   static func require(_ condition: Bool, _ label: String) throws {
     if !condition { throw Issue(label) }
     print("PASS", label)
+  }
+  static func pictures(_ root: URL, storage: URL, port: String) async throws {
+    let old = try JSONDecoder().decode(
+      Attachment.self,
+      from: Data(#"{"id":"11111111-1111-1111-1111-111111111111","path":"A.swift"}"#.utf8))
+    try require(old.image == nil && old.label == "A.swift", "old attachments still load")
+    let space = Workspace(root, access: Access(root), storage: storage)
+    try await space.load()
+    let chat = space.chats[0]
+    let icon = try Data(
+      contentsOf: URL(
+        fileURLWithPath: "Agentic SwiftPM/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
+    do {
+      try await space.addPicture(Data("not a picture".utf8), to: chat)
+      fatalError("accepted text as picture")
+    } catch {}
+    try await space.addPicture(icon, to: chat)
+    let name = chat.data.attachments[0].image!
+    let file = space.pictureURL(name)
+    let properties =
+      CGImageSourceCopyPropertiesAtIndex(
+        CGImageSourceCreateWithURL(file as CFURL, nil)!, 0, nil) as! [CFString: Any]
+    try require(
+      (properties[kCGImagePropertyPixelWidth] as! Int) <= 1568
+        && properties[kCGImagePropertyGPSDictionary] == nil, "picture shrunk and saved")
+    for _ in 1..<Workspace.pictureLimit { try await space.addPicture(icon, to: chat) }
+    do {
+      try await space.addPicture(icon, to: chat)
+      fatalError("too many pictures")
+    } catch {}
+    try require(chat.data.attachments.count == Workspace.pictureLimit, "picture limit")
+    var provider = Provider(custom: true, base: "http://127.0.0.1:" + port + "/v1", model: "picture")
+    try require(space.enqueue(chat, provider: provider), "picture without text can be sent")
+    await space.job?.value
+    try require(space.log.last?.text == "saw 4: Look at this picture.", "pictures reach the model")
+    try require(
+      try !String(contentsOf: space.archive, encoding: .utf8).contains("base64"),
+      "history holds no picture data")
+    chat.data.draft = "And now?"
+    _ = space.enqueue(chat, provider: provider)
+    await space.job?.value
+    try require(space.log.last?.text == "text only, marked True", "follow-up is text only")
+    let fork = space.branch(chat, from: chat.data.entries[0])
+    space.deleteChat(chat)
+    try require(FileManager.default.fileExists(atPath: file.path), "copied chat keeps pictures")
+    provider.model = "blind"
+    _ = space.enqueue(fork, provider: provider)
+    await space.job?.value
+    try require(space.paused?.contains("couldn't read the picture") == true, "clear picture error")
+    try require(
+      space.current?.turn.map { String(decoding: $0, as: UTF8.self).contains("base64") } == false,
+      "pending request holds no picture data")
+    space.skip()
+    space.deleteChat(fork)
+    try require(!FileManager.default.fileExists(atPath: file.path), "unused pictures deleted")
   }
   static func main() async throws {
     try require(Change.diff("a\nb\nc", "a\nd\nc") == ["  Line 2", "- b", "+ d"], "net line diff")
@@ -50,6 +106,9 @@ import Foundation
       try String(contentsOf: other.appendingPathComponent("Package.swift"), encoding: .utf8)
         == "manifest", "sibling unchanged")
     try await starters(in: tmp.appendingPathComponent("Starters"))
+    if let port = CommandLine.arguments.dropFirst().first {
+      try await pictures(root, storage: tmp.appendingPathComponent("Pictures"), port: port)
+    }
     try wording()
     let run = UUID()
     let path = "ContentView.swift"

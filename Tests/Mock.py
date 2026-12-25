@@ -51,6 +51,9 @@ class Mock(BaseHTTPRequestHandler):
         if data["model"] == "quota":
             self.send_error(429)
             return
+        if data["model"] == "blind":
+            self.send_error(400)
+            return
         last = data["messages"][-1]
         msg = {"role": "assistant", "content": None}
 
@@ -63,6 +66,16 @@ class Mock(BaseHTTPRequestHandler):
         if data["model"] == "readonly":
             assert all(t["function"]["name"] in ("read_file", "search", "list_files", "review_changes") for t in data["tools"])
             tool("create_file", path="Bad.swift", text="bad")
+        elif data["model"] == "picture":
+            content = last["content"]
+            if isinstance(content, list):
+                urls = [p["image_url"]["url"] for p in content if p["type"] == "image_url"]
+                assert all(u.startswith("data:image/jpeg;base64,/9j/") for u in urls)
+                msg["content"] = "saw %d: %s" % (len(urls), content[0]["text"])
+            else:
+                assert all(isinstance(m["content"], str) for m in data["messages"])
+                marked = any("(a picture was attached)" in m["content"] for m in data["messages"])
+                msg["content"] = "text only, marked %s" % marked
         elif data["model"] == "echo":
             msg["content"] = last["content"]
         elif data["model"] == "overwrite" and last["role"] == "user":

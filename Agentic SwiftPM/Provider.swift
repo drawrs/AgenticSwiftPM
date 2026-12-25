@@ -202,8 +202,15 @@ struct Client {
     let (bytes, response) = try await Self.session.bytes(for: request)
     defer { bytes.task.cancel() }
     guard let http = response as? HTTPURLResponse else { throw Issue("No HTTP response.") }
+    let pictured = messages.contains {
+      ($0["content"] as? [JSON])?.contains { $0["type"] as? String == "image_url" } == true
+    }
     switch http.statusCode {
     case 200..<300: break
+    case 400 where pictured, 415 where pictured, 422 where pictured:
+      throw Issue(
+        "This AI model couldn't read the picture. Skip this task, then send without the picture or use a model that accepts images."
+      )
     case 401, 403: throw Issue("That key didn't work. Check it in Settings, or ask your teacher.")
     case 408, 504: throw ReplyFailure.timeout
     case 429: throw Issue("You've reached your AI quota for now. Wait a few minutes, or ask whoever manages your key.")

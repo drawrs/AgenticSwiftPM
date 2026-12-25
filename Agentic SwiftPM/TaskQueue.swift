@@ -11,7 +11,10 @@ extension Workspace {
 
   @discardableResult
   func enqueue(_ chat: Conversation, provider: Provider, confirmed: Bool = false) -> Bool {
-    let prompt = chat.data.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    var prompt = chat.data.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    if prompt.isEmpty && chat.data.attachments.contains(where: { $0.image != nil }) {
+      prompt = "Look at this picture."
+    }
     guard !prompt.isEmpty, conflicts.isEmpty, !undoing, chats.contains(where: { $0 === chat }),
       confirmed || !needsConsent(chat, provider)
     else {
@@ -112,7 +115,7 @@ extension Workspace {
 
   func attachmentContext(_ attachments: [Attachment]) async throws -> String {
     var context = ""
-    for item in attachments {
+    for item in attachments where item.image == nil {
       let file = try await disk.read(item.path)
       if let excerpt = item.excerpt {
         let range = NSRange(location: item.offset ?? 0, length: excerpt.utf16.count)
@@ -177,7 +180,9 @@ extension Workspace {
         ]
       ]
       messages += log.filter { $0.role != "event" && $0.run != task.id }.suffix(9).map {
-        ["role": $0.role, "content": $0.text]
+        // Earlier pictures are not sent again.
+        let pictured = $0.attachments?.contains { $0.image != nil } == true
+        return ["role": $0.role, "content": $0.text + (pictured ? "\n(a picture was attached)" : "")]
       }
       var prompt = task.prompt + (try await attachmentContext(task.attachments))
       let changed = Set(history.filter { $0.run == task.id }.map(\.path))
@@ -186,7 +191,14 @@ extension Workspace {
           "\nInterrupted task. Re-read these files and continue only unfinished steps: "
           + changed.sorted().joined(separator: ", ")
       }
-      messages.append(["role": "user", "content": prompt])
+      let pictures = task.attachments.compactMap(\.image)
+      var content: Any = prompt
+      if !pictures.isEmpty {
+        content =
+          [["type": "text", "text": prompt]]
+          + pictures.map { ["type": "image_url", "image_url": ["url": "picture:" + $0]] as JSON }
+      }
+      messages.append(["role": "user", "content": content])
     }
     var step = task.step
     while step < 32 {
@@ -206,7 +218,7 @@ extension Workspace {
         activity = "Waiting for model · step \(step+1)"
         partial = ""
         do {
-          answer = try await client.reply(messages, tools: tools) { bytes in
+          answer = try await client.reply(includingPictures(messages), tools: tools) { bytes in
             self.activity = "Receiving reply · \(max(1,bytes/1024)) KB"
           }
           break
