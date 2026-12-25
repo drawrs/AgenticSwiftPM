@@ -65,8 +65,8 @@ enum ReplyFailure: LocalizedError {
   case timeout, interrupted
   var errorDescription: String? {
     switch self {
-    case .timeout: return "The provider request timed out."
-    case .interrupted: return "The provider response ended early."
+    case .timeout: return "The AI took too long to answer. Check your connection and try again."
+    case .interrupted: return "The connection dropped before the answer finished. Try again."
     }
   }
 }
@@ -185,7 +185,7 @@ struct Client {
     -> JSON
   {
     guard provider.custom || !key.isEmpty else {
-      throw Issue("Add your OpenCode Go API key in Settings.")
+      throw Issue("Add your AI key in Settings to start chatting.")
     }
     var request = URLRequest(url: try provider.endpoint(), timeoutInterval: idleTimeout)
     request.httpMethod = "POST"
@@ -204,11 +204,11 @@ struct Client {
     guard let http = response as? HTTPURLResponse else { throw Issue("No HTTP response.") }
     switch http.statusCode {
     case 200..<300: break
-    case 401, 403: throw Issue("Access denied. Check your key and subscription.")
+    case 401, 403: throw Issue("That key didn't work. Check it in Settings, or ask your teacher.")
     case 408, 504: throw ReplyFailure.timeout
-    case 429: throw Issue("Provider quota or rate limit reached.")
+    case 429: throw Issue("You've reached your AI quota for now. Wait a few minutes, or ask whoever manages your key.")
     default:
-      throw Issue("Provider error \(http.statusCode). Check base URL, model and tool support.")
+      throw Issue("The AI service had a problem (error \(http.statusCode)). Try again. If it keeps happening, check the Advanced settings.")
     }
     if http.mimeType == "text/event-stream" {
       var reply = StreamReply()

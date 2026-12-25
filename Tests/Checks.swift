@@ -49,6 +49,8 @@ import Foundation
     try require(
       try String(contentsOf: other.appendingPathComponent("Package.swift"), encoding: .utf8)
         == "manifest", "sibling unchanged")
+    try await starters(in: tmp.appendingPathComponent("Starters"))
+    try wording()
     let run = UUID()
     let path = "ContentView.swift"
     let doc = space.selected!
@@ -313,5 +315,50 @@ import Foundation
         fatalError("expected quota failure")
       } catch { try require(error.localizedDescription.contains("quota"), "quota failure") }
     }
+  }
+
+  static func starters(in folder: URL) async throws {
+    let library = Library(storage: folder.appendingPathComponent("library"))
+    for kind in Starter.allCases {
+      let url = try kind.create(name: "My " + kind.rawValue, in: folder)
+      let space = try await library.open(url, grant: Access(url))
+      try require(
+        space.files == ["ContentView.swift", "MyApp.swift", "Package.swift"]
+          && space.selected?.path == "ContentView.swift", "starter opens: " + kind.rawValue)
+      try "student work".write(
+        to: url.appendingPathComponent("ContentView.swift"), atomically: true, encoding: .utf8)
+      do {
+        _ = try kind.create(name: " My \(kind.rawValue) ", in: folder)
+        fatalError("starter overwrote a project")
+      } catch {}
+      try require(
+        try await space.disk.read("ContentView.swift") == "student work",
+        "starter never overwrites: " + kind.rawValue)
+    }
+    for name in ["", "  ", "../Up", "a/b", ".hidden", "Quote\"", "1st", "A\nB", "Back\\slash",
+      String(repeating: "a", count: 41)]
+    {
+      do {
+        _ = try Starter.validated(name)
+        fatalError("accepted name \(name)")
+      } catch {}
+    }
+    try require(try Starter.validated(" Café-Quiz 2 ") == "Café-Quiz 2", "project names checked")
+  }
+
+  static func wording() throws {
+    let saved = try JSONDecoder().decode(
+      [Behavior].self, from: Data(#"["Ask","Plan","Agent","Review"]"#.utf8))
+    try require(saved == [.ask, .plan, .agent, .review], "saved chats keep their behaviors")
+    for (text, mode) in [
+      ("/agent go", Behavior.agent), ("/Build go", .agent), ("/review go", .review),
+      ("/check go", .review), ("/ask go", .ask), ("/plan go", .plan),
+    ] {
+      let match = Behavior.command(in: text)
+      try require(match?.mode == mode && match?.prompt == "go", "command " + text)
+    }
+    try require(Behavior.command(in: "/builder go") == nil, "unknown command ignored")
+    try require(
+      Step.friendly("Read ContentView.swift") == "Looked at ContentView.swift", "friendly steps")
   }
 }

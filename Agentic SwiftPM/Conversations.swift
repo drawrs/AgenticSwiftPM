@@ -5,6 +5,45 @@ enum Behavior: String, Codable, CaseIterable {
   case plan = "Plan"
   case agent = "Agent"
   case review = "Review"
+  /// The name students see. Raw values are stored in saved chats, so they must not change.
+  var title: String {
+    switch self {
+    case .ask: "Ask"
+    case .plan: "Plan"
+    case .agent: "Build"
+    case .review: "Check"
+    }
+  }
+  var hint: String {
+    switch self {
+    case .ask: "Get an explanation. Nothing changes."
+    case .plan: "Work out the steps before building."
+    case .agent: "Change your project, then explain how."
+    case .review: "Look for mistakes. Nothing changes."
+    }
+  }
+  var symbol: String {
+    switch self {
+    case .ask: "questionmark.bubble"
+    case .plan: "checklist"
+    case .agent: "hammer"
+    case .review: "checkmark.seal"
+    }
+  }
+  var command: String { "/" + title.lowercased() }
+  /// Accepts the names on screen and the original /agent and /review commands.
+  static func command(in draft: String) -> (mode: Behavior, prompt: String)? {
+    let draft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    for mode in allCases {
+      for name in [mode.title, mode.rawValue] {
+        let prefix = "/" + name.lowercased() + " "
+        if draft.lowercased().hasPrefix(prefix) {
+          return (mode, String(draft.dropFirst(prefix.count)))
+        }
+      }
+    }
+    return nil
+  }
   var instruction: String {
     switch self {
     case .ask: "Explain the project and answer the question. Read only."
@@ -12,7 +51,14 @@ enum Behavior: String, Codable, CaseIterable {
       "Investigate requirements. Ask clarifying questions as needed, then propose an ordered implementation plan and verification steps. Read only."
     case .review:
       "Review the requested code for bugs, regressions and missing tests. Cite files and lines. Read only."
-    case .agent: "Use tools to implement the requested changes directly."
+    case .agent:
+      """
+      Use tools to implement the requested changes directly. After editing, finish with three short sections:
+      **What changed**: what the app does now and which files you edited.
+      **How it works**: explain one Swift idea from this change in plain language, quoting a line or two of the code.
+      **Try this**: suggest one small change the student can make themselves, and name the file.
+      If you edited nothing, just answer without these sections.
+      """
     }
   }
 }
@@ -24,6 +70,19 @@ struct Attachment: Codable, Identifiable {
   var offset: Int?
   var line: Int?
   var label: String { path + (line.map { ":\($0)" } ?? "") }
+}
+
+enum Step {
+  /// Rewords a saved progress line for display. Saved entries keep their original text.
+  static func friendly(_ text: String) -> String {
+    for (prefix, words) in [
+      ("Read ", "Looked at "), ("Saved ", "Changed "),
+      ("Kept newer draft of ", "Kept your newer version of "),
+    ] where text.hasPrefix(prefix) {
+      return words + text.dropFirst(prefix.count)
+    }
+    return text == "Listed project files" ? "Looked through your project" : text
+  }
 }
 
 struct Entry: Identifiable, Codable {
@@ -121,7 +180,7 @@ extension Workspace {
     let source = copy.entries[prefix.endIndex]
     copy.entries = Array(prefix)
     copy.id = UUID()
-    copy.title = "Branch · " + String(copy.title.prefix(48))
+    copy.title = "Copy of " + String(copy.title.prefix(48))
     copy.draft = source.text
     copy.mode = source.mode ?? copy.mode
     copy.attachments = source.attachments ?? []

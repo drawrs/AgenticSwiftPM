@@ -59,7 +59,7 @@ private struct ReplyBlock: View {
             row(bodyRow)
           }
         }.padding(10)
-      }.background(.background, in: .rect(cornerRadius: 10))
+      }.background(.fill.quaternary, in: .rect(cornerRadius: 12))
     case is ThematicBreak:
       Divider()
     case let html as HTMLBlock:
@@ -167,7 +167,7 @@ private struct ReplyCode: View {
         SwiftUI.Text(highlighted)
           .font(.footnote.monospaced()).fixedSize()
       }
-    }.padding(10).background(.background, in: .rect(cornerRadius: 10))
+    }.padding(10).background(.fill.quaternary, in: .rect(cornerRadius: 12))
   }
 }
 
@@ -191,5 +191,5 @@ private struct ReplyCode: View {
         """
     )
     .font(.subheadline).padding()
-  }.frame(width: 300).background(Color.surface)
+  }.frame(width: 300).background(.fill.tertiary)
 }

@@ -26,10 +26,11 @@ struct ChatPane: View {
   @Binding var settings: Bool
   @Binding var queue: Bool
   let select: (UUID) -> Void
-  let review: (UUID?) -> Void
+  let review: (UUID?, Bool) -> Void
   @State private var transfer: Provider?
   @State private var follow = true
   @State private var picker = false
+  @State private var needsKey = false
   @State private var fileSearch = ""
   @FocusState private var typing: Bool
   private var model: Provider { chat.data.provider ?? provider }
@@ -41,37 +42,20 @@ struct ChatPane: View {
     return token.first == "@" ? String(token.dropFirst()) : nil
   }
   var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        Text(chat.data.title).font(.headline).lineLimit(1)
-        Spacer()
-        Button("New chat", systemImage: "square.and.pencil") { select(space.newChat().id) }
-          .labelStyle(.iconOnly)
-      }.padding(.horizontal, 18).padding(.vertical, 12)
-      if chat.data.entries.isEmpty && !mine { welcome } else { transcript }
-      if let paused = space.paused {
-        Button {
-          if space.conflicts.isEmpty {
-            queue = true
-          } else {
-            review(space.history.first(where: \.pending)?.run)
-          }
-        } label: {
-          Label(paused, systemImage: "exclamationmark.triangle").font(.callout).lineLimit(3)
-        }.padding(8)
-      } else if space.current != nil {
-        HStack {
-          ProgressView().controlSize(.small)
-          Button(mine ? space.activity : "Working in " + space.owner.data.title) { queue = true }
-            .lineLimit(1)
-          Spacer()
-          Button("Stop", systemImage: "stop.circle.fill", role: .destructive) {
-            space.job?.cancel()
-          }
-        }.font(.caption).padding(.horizontal, 18)
+    Group { if chat.data.entries.isEmpty && !mine { welcome } else { transcript } }
+      .safeAreaBar(edge: .bottom) {
+        VStack(spacing: 8) {
+          status
+          composer
+        }.padding(.horizontal, 14).padding(.bottom, 10).frame(maxWidth: 800)
       }
-      composer
-    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .alert("Add your AI key to send this", isPresented: $needsKey) {
+        Button("Add Key") { settings = true }
+        Button("Not Now", role: .cancel) {}
+      } message: {
+        Text("Your message is saved here. You can keep editing code without a key.")
+      }
       .task(id: chat.data.draft) {
         do {
           try await Task.sleep(for: .milliseconds(240))
@@ -85,11 +69,11 @@ struct ChatPane: View {
         space.persist()
       }
       .confirmationDialog(
-        "Share context with a different provider?",
+        "Send this chat to a different AI service?",
         isPresented: Binding(get: { transfer != nil }, set: { if !$0 { transfer = nil } }),
         titleVisibility: .visible, presenting: transfer
       ) { destination in
-        Button("Share and submit") {
+        Button("Share and Send") {
           _ = space.enqueue(chat, provider: destination, confirmed: true)
         }
         Button("Cancel", role: .cancel) {}
@@ -112,35 +96,56 @@ struct ChatPane: View {
       }
   }
 
+  @ViewBuilder var status: some View {
+    if let paused = space.paused {
+      Button {
+        if space.conflicts.isEmpty {
+          queue = true
+        } else {
+          review(space.history.first(where: \.pending)?.run, false)
+        }
+      } label: {
+        Label(paused, systemImage: "exclamationmark.triangle").lineLimit(3)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }.font(.callout).buttonStyle(.glass).tint(.orange)
+    } else if space.current != nil {
+      HStack {
+        ProgressView().controlSize(.small)
+        Text(mine ? progress : "Working in “\(space.owner.data.title)”").lineLimit(1)
+        Spacer()
+        Button("Stop", systemImage: "stop.fill", role: .destructive) { space.job?.cancel() }
+          .buttonStyle(.glass)
+      }.font(.subheadline).padding(.horizontal, 6)
+    }
+  }
+  private var progress: String {
+    if space.activity.hasPrefix("Receiving") { return "Writing…" }
+    if space.activity.hasPrefix("Applying") { return "Working on your project…" }
+    return "Thinking…"
+  }
+  private static let ideas: [(title: String, draft: String, mode: Behavior)] = [
+    ("Explain this project", "Explain this project", .ask),
+    ("Add a button that…", "Add a button that ", .agent),
+    ("Help me fix a problem", "Help me fix this problem: ", .agent),
+  ]
   var welcome: some View {
     ScrollView {
-      VStack(spacing: 15) {
-        Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(Color.ink)
-        Text("What are we building?").font(.title2.bold())
-        Text(space.title).font(.callout).foregroundStyle(.secondary)
-        ForEach([Behavior.ask, .plan, .review], id: \.self) { mode in
-          let title =
-            mode == .ask
-            ? "Explain this project"
-            : mode == .plan ? "Plan a new feature" : "Review the code for bugs"
+      VStack(spacing: 12) {
+        Text("What do you want to make?").font(.title2.bold())
+        Text("Describe it in your own words. You can undo any change.").foregroundStyle(.secondary)
+          .multilineTextAlignment(.center).padding(.bottom, 8)
+        ForEach(Self.ideas, id: \.title) { idea in
           Button {
-            chat.data.mode = mode
-            chat.data.draft = title
+            chat.data.mode = idea.mode
+            chat.data.draft = idea.draft
             typing = true
           } label: {
-            HStack {
-              Image(
-                systemName: mode == .ask
-                  ? "text.book.closed" : mode == .plan ? "checklist" : "magnifyingglass"
-              )
-              .foregroundStyle(Color.ink).frame(width: 22)
-              Text(title)
-              Spacer()
-              Image(systemName: "arrow.up.left").foregroundStyle(.secondary)
-            }.font(.subheadline).padding(13).background(Color.surface, in: .rect(cornerRadius: 14))
-          }.buttonStyle(.plain)
+            Label(idea.title, systemImage: idea.mode.symbol)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }.buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 16))
+            .controlSize(.large)
         }
-      }.padding().frame(maxWidth: 380).frame(maxWidth: .infinity)
+      }.padding().frame(maxWidth: 400).frame(maxWidth: .infinity)
     }.defaultScrollAnchor(.center, for: .alignment)
   }
   var transcript: some View {
@@ -153,16 +158,16 @@ struct ChatPane: View {
             } else {
               DisclosureGroup {
                 ForEach(block.events.indices, id: \.self) { i in
-                  Text(block.events[i]).frame(maxWidth: .infinity, alignment: .leading).padding(
+                  Text(Step.friendly(block.events[i])).frame(maxWidth: .infinity, alignment: .leading).padding(
                     .vertical, 2)
                 }
               } label: {
                 Label(
                   (block.events.count == 1 ? "1 step" : "\(block.events.count) steps") + " · "
-                    + (block.events.last ?? ""), systemImage: "terminal"
+                    + Step.friendly(block.events.last ?? ""), systemImage: "list.bullet"
                 ).lineLimit(2)
               }
-              .font(.caption.monospaced()).foregroundStyle(.secondary)
+              .font(.footnote).foregroundStyle(.secondary)
             }
           }
           if mine && !space.partial.isEmpty {
@@ -189,7 +194,7 @@ struct ChatPane: View {
               follow = true
               reader.scrollTo("latest", anchor: .bottom)
             }
-            .font(.caption).buttonStyle(.borderedProminent).clipShape(Capsule())
+            .buttonStyle(.glass).padding(.bottom, 8)
           }
         }
     }
@@ -197,37 +202,66 @@ struct ChatPane: View {
   func message(_ entry: Entry) -> some View {
     VStack(alignment: entry.role == "user" ? .trailing : .leading, spacing: 6) {
       if entry.role == "user" {
-        ForEach(entry.attachments ?? []) { Text($0.label).font(.caption.monospaced()) }
+        ForEach(entry.attachments ?? []) { Label($0.label, systemImage: "doc").font(.caption) }
         Text(verbatim: entry.text).textSelection(.enabled).padding(13).background(
-          Color.ink.opacity(0.10), in: .rect(cornerRadius: 16))
+          Color.accentColor.opacity(0.14), in: .rect(cornerRadius: 18))
       } else {
         AgentReply(source: entry.text).equatable().textSelection(.enabled)
       }
-      HStack(spacing: 14) {
-        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = entry.text }
-          .labelStyle(.iconOnly)
-        Button(
-          entry.role == "user" ? "Edit in branch" : "Regenerate in branch",
-          systemImage: "arrow.triangle.branch"
-        ) {
-          let branch = space.branch(chat, from: entry)
-          select(branch.id)
-          if entry.role != "user" { submit(branch) }
-        }.labelStyle(.iconOnly)
-        if entry.role == "assistant", entry.mode == .plan {
-          Button("Implement plan") {
-            chat.data.mode = .agent
-            chat.data.draft = "Implement this plan:\n" + entry.text
-            submit(chat)
-          }.disabled(!chat.data.draft.isEmpty)
-        }
-        if let run = entry.run, entry.role == "assistant",
-          space.history.contains(where: { $0.run == run })
-        {
-          Button("Review changes") { review(run) }
-        }
-      }.font(.caption).foregroundStyle(.secondary).buttonStyle(.plain)
+      if entry.role == "user" || finished(entry) { actions(entry) }
     }.frame(maxWidth: .infinity, alignment: entry.role == "user" ? .trailing : .leading)
+  }
+  // A task can reply several times. Only its last reply gets actions, once the work is over.
+  func finished(_ entry: Entry) -> Bool {
+    space.current?.id != entry.run
+      && chat.data.entries.last { $0.role == "assistant" && $0.run == entry.run }?.id == entry.id
+  }
+  func actions(_ entry: Entry) -> some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 8) { actionButtons(entry) }
+      VStack(alignment: .leading, spacing: 4) { actionButtons(entry) }
+    }.font(.subheadline).buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
+      .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+  }
+  @ViewBuilder func actionButtons(_ entry: Entry) -> some View {
+    if entry.role == "assistant" {
+      if entry.mode == .plan {
+        Button("Build This Plan", systemImage: "hammer") {
+          chat.data.mode = .agent
+          chat.data.draft = "Implement this plan:\n" + entry.text
+          submit(chat)
+        }.disabled(!chat.data.draft.isEmpty)
+      }
+      if let run = entry.run, space.history.contains(where: { $0.run == run }) {
+        Button("See Changes", systemImage: "doc.text.magnifyingglass") { review(run, false) }
+        Button("Undo", systemImage: "arrow.uturn.backward") { review(run, true) }
+          .disabled(space.running)
+      }
+      if entry.id == chat.data.entries.last(where: { $0.role == "assistant" })?.id {
+        Button("Explain More Simply", systemImage: "lightbulb") {
+          let mode = chat.data.mode
+          chat.data.mode = .ask
+          chat.data.draft = "Explain your last answer more simply, with an everyday example."
+          submit(chat)
+          // Once sent, go back to what the student was doing.
+          if chat.data.draft.isEmpty { chat.data.mode = mode }
+        }.disabled(!chat.data.draft.isEmpty)
+      }
+    }
+    Menu {
+      Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = entry.text }
+      Button(
+        entry.role == "user" ? "Edit in a New Chat" : "Try Again in a New Chat",
+        systemImage: entry.role == "user" ? "pencil" : "arrow.clockwise"
+      ) {
+        let branch = space.branch(chat, from: entry)
+        select(branch.id)
+        if entry.role != "user" { submit(branch) }
+      }
+    } label: {
+      Label("More", systemImage: "ellipsis").labelStyle(.iconOnly).frame(width: 44, height: 44)
+        .contentShape(Rectangle())
+    }.buttonStyle(.plain).foregroundStyle(.secondary)
   }
   func matches(_ filter: String) -> [String] {
     space.files.filter { filter.isEmpty || $0.localizedCaseInsensitiveContains(filter) }
@@ -243,14 +277,14 @@ struct ChatPane: View {
   func submit(_ target: Conversation) {
     let value = target.data.provider ?? provider
     if !value.custom && value.key().isEmpty {
-      settings = true
+      needsKey = true
       return
     }
     if space.needsConsent(target, value) {
       if target === chat {
         transfer = value
       } else {
-        space.error = "The branch uses a different provider. Review its draft and send to confirm."
+        space.error = "The new chat uses a different AI service. Check the message, then send it to confirm."
       }
       return
     }
@@ -258,11 +292,9 @@ struct ChatPane: View {
   }
   func send() {
     if let path = mention, space.files.contains(path) { attach(path) }
-    if let mode = Behavior.allCases.first(where: {
-      chat.data.draft.lowercased().hasPrefix("/" + $0.rawValue.lowercased() + " ")
-    }) {
-      chat.data.mode = mode
-      chat.data.draft.removeFirst(mode.rawValue.count + 2)
+    if let command = Behavior.command(in: chat.data.draft) {
+      chat.data.mode = command.mode
+      chat.data.draft = command.prompt
     }
     submit(chat)
   }
@@ -270,70 +302,81 @@ struct ChatPane: View {
     VStack(alignment: .leading, spacing: 10) {
       if let mention {
         ForEach(Array(matches(mention).prefix(4)), id: \.self) { path in
-          Button(path) { attach(path) }.font(.caption).lineLimit(1)
+          Button(path, systemImage: "doc") { attach(path) }.lineLimit(1).frame(minHeight: 36)
         }
       }
       if chat.data.draft.hasPrefix("/") {
         ForEach(
-          Behavior.allCases.filter {
-            ("/" + $0.rawValue.lowercased()).hasPrefix(chat.data.draft.lowercased())
-          }, id: \.self
+          Behavior.allCases.filter { $0.command.hasPrefix(chat.data.draft.lowercased()) }, id: \.self
         ) { mode in
-          Button("/" + mode.rawValue.lowercased()) {
+          Button(mode.command, systemImage: mode.symbol) {
             chat.data.mode = mode
             chat.data.draft = ""
-          }
+          }.frame(minHeight: 36)
         }
       }
       if !chat.data.attachments.isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack {
             ForEach(chat.data.attachments) { file in
-              Button(file.label, systemImage: "xmark.circle") {
+              Button(file.label, systemImage: "xmark") {
                 chat.data.attachments.removeAll { $0.id == file.id }
                 space.persist()
-              }.font(.caption).buttonStyle(.bordered)
+              }.font(.caption).buttonStyle(.bordered).accessibilityLabel("Remove " + file.label)
             }
           }
         }
       }
-      TextField("Ask, type @ for files or / for actions", text: $chat.data.draft, axis: .vertical)
-        .focused($typing).lineLimit(2...7).textFieldStyle(.plain)
-      HStack(spacing: 10) {
-        Button("Add file", systemImage: "plus.circle") {
+      TextField("Describe what you want", text: $chat.data.draft, axis: .vertical)
+        .focused($typing).lineLimit(1...7).textFieldStyle(.plain).padding(.horizontal, 4)
+      HStack(spacing: 6) {
+        Button("Add file", systemImage: "plus") {
           fileSearch = ""
           picker = true
-        }.labelStyle(.iconOnly).keyboardShortcut("i", modifiers: [.command, .shift])
-        Picker("Behavior", selection: $chat.data.mode) {
-          ForEach(Behavior.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }.labelsHidden().pickerStyle(.menu).fixedSize()
+        }.labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
+          .keyboardShortcut("i", modifiers: [.command, .shift])
         Menu {
-          Button(Provider.flash) {
-            chat.data.provider = Provider()
-            space.persist()
-          }
-          if provider.custom {
-            Button(provider.name) {
-              chat.data.provider = provider
-              space.persist()
+          ForEach(Behavior.allCases, id: \.self) { mode in
+            Toggle(
+              isOn: Binding(get: { chat.data.mode == mode }, set: { _ in chat.data.mode = mode })
+            ) {
+              Text(mode.title)
+              Text(mode.hint)
+              Image(systemName: mode.symbol)
             }
           }
-          Button("Configure model…") { settings = true }
         } label: {
-          HStack(spacing: 3) {
-            Text(model.name).lineLimit(1).truncationMode(.middle)
-            Image(systemName: "chevron.down").font(.caption2)
+          Label(chat.data.mode.title, systemImage: chat.data.mode.symbol).lineLimit(1).fixedSize()
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }.accessibilityLabel("What the AI should do: " + chat.data.mode.title)
+        if provider.custom {
+          Menu {
+            ForEach([Provider(), provider], id: \.address) { item in
+              Toggle(
+                item.name,
+                isOn: Binding(
+                  get: { model == item },
+                  set: { _ in
+                    chat.data.provider = item
+                    space.persist()
+                  }))
+            }
+          } label: {
+            Label("AI model", systemImage: "cpu").labelStyle(.iconOnly).frame(width: 44, height: 44)
+              .contentShape(Rectangle())
           }
-        }.foregroundStyle(.secondary)
+        }
         Spacer(minLength: 0)
         Button(
-          "Send", systemImage: space.current == nil ? "arrow.up.circle.fill" : "text.badge.plus"
+          space.current == nil ? "Send" : "Add to Up Next",
+          systemImage: space.current == nil ? "arrow.up" : "text.badge.plus"
         ) { send() }
-        .font(.title).labelStyle(.iconOnly).keyboardShortcut(.return, modifiers: .command)
+        .labelStyle(.iconOnly).fontWeight(.semibold)
+        .buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large)
+        .keyboardShortcut(.return, modifiers: .command)
         .disabled(chat.data.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-      }.font(.subheadline)
-    }.padding(14).background(.background, in: .rect(cornerRadius: 21))
-      .overlay(RoundedRectangle(cornerRadius: 21).stroke(.quaternary))
-      .shadow(color: .black.opacity(0.06), radius: 9, y: 3).padding(14).frame(maxWidth: 800)
+      }.dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }.padding(12).glassEffect(.regular, in: .rect(cornerRadius: 26))
   }
 }

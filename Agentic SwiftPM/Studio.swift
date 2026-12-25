@@ -1,33 +1,17 @@
 import SwiftUI
 
-private enum Panel: String, Identifiable {
-  case sidebar, inspector
-  var id: String { rawValue }
-}
-
-private struct SplitHandle: View {
-  @Binding var width: Double
-  let actual: Double
-  let bounds: ClosedRange<Double>
-  let initial: Double
-  let direction: Double
-  @State private var start: Double?
-  func resize(_ value: Double) { width = min(bounds.upperBound, max(bounds.lowerBound, value)) }
-  var body: some View {
-    ZStack {
-      Rectangle().fill(.quaternary).frame(width: 1)
-      Capsule().fill(.tertiary).frame(width: 4, height: 36)
-    }.frame(width: 12).contentShape(Rectangle())
-      .gesture(
-        DragGesture(minimumDistance: 3, coordinateSpace: .global).onChanged { value in
-          if start == nil { start = actual }
-          resize((start ?? actual) + direction * value.translation.width)
-        }.onEnded { _ in start = nil }
-      )
-      .onTapGesture(count: 2) { width = initial }
-      .accessibilityElement().accessibilityLabel(direction > 0 ? "Sidebar width" : "Panel width")
-      .accessibilityValue("\(Int(actual)) points")
-      .accessibilityAdjustableAction { resize(actual + ($0 == .increment ? 24 : -24)) }
+// Fallback for when the system won't open the file URL itself.
+private enum OpenIn {
+  static var controller: UIDocumentInteractionController?  // Must outlive the menu.
+  static func show(_ url: URL) -> Bool {
+    let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      .first { $0.activationState == .foregroundActive }
+    guard let view = scene?.keyWindow?.rootViewController?.view else { return false }
+    let menu = UIDocumentInteractionController(url: url)
+    menu.uti = "com.apple.swiftpm"
+    controller = menu
+    let corner = CGRect(x: view.bounds.maxX - 100, y: view.safeAreaInsets.top + 44, width: 1, height: 1)
+    return menu.presentOpenInMenu(from: corner, in: view, animated: true)
   }
 }
 
@@ -38,16 +22,12 @@ struct Studio: View {
   @Binding var project: Workspace?
   let pick: (Bool) -> Void
   @Environment(Library.self) var library
-  @AppStorage("agentLeft") private var agentLeft = 252.0
-  @AppStorage("agentRight") private var agentRight = 390.0
-  @AppStorage("editorLeft") private var editorLeft = 232.0
-  @AppStorage("editorRight") private var editorRight = 360.0
+  @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var editing = false
-  @State private var showSidebar = true
-  @State private var showFiles = true
+  @State private var columns = NavigationSplitViewVisibility.automatic
+  @State private var compactColumn = NavigationSplitViewColumn.detail
   @State private var showReview = false
   @State private var showChat = true
-  @State private var drawer: Panel?
   @State private var query = ""
   @State private var hits = [Hit]()
   @State private var resolving: Document?
@@ -58,111 +38,51 @@ struct Studio: View {
   }
   @State private var queue = false
   @State private var reviewID: UUID?
+  @State private var undoing = false
   var thread: Conversation {
     space.chats.first { $0.id == selected } ?? space.chats.first { !$0.data.archived }
       ?? space.chats[0]
   }
-  private var left: Binding<Bool> { editing ? $showFiles : $showSidebar }
-  private var right: Binding<Bool> { editing ? $showChat : $showReview }
-  private var leftSize: Binding<Double> { editing ? $editorLeft : $agentLeft }
-  private var rightSize: Binding<Double> { editing ? $editorRight : $agentRight }
+  private var compact: Bool { sizeClass == .compact }
+  // On a narrow screen the Chat/Code picker already reaches the chat, so only changes use a sheet.
+  private var panel: Binding<Bool> {
+    if editing { return compact ? .constant(false) : $showChat }
+    return $showReview
+  }
 
   var body: some View {
-    GeometryReader { geo in
-      let width = geo.size.width
-      let hasRight = right.wrappedValue && width >= 694
-      let canLeft = width >= (hasRight ? 926 : 604)
-      let hasLeft = left.wrappedValue && canLeft
-      let budget = width - 362 - (hasLeft ? 12 : 0) - (hasRight ? 12 : 0)
-      let l = hasLeft ? min(leftSize.wrappedValue, budget - (hasRight ? 320 : 0)) : 0
-      let r = hasRight ? min(rightSize.wrappedValue, budget - l) : 0
-      VStack(spacing: 0) {
-        HStack(spacing: 13) {
-          Button("Sidebar", systemImage: "sidebar.left") {
-            if canLeft { left.wrappedValue.toggle() } else { drawer = .sidebar }
-          }.labelStyle(.iconOnly).keyboardShortcut("b", modifiers: [.command, .option])
-          Menu {
-            Button("New chat", systemImage: "square.and.pencil") { newChat() }.keyboardShortcut("n")
-            Button("Open Project", systemImage: "folder") { pick(false) }
-            Button("Open Folder", systemImage: "folder.badge.plus") { pick(true) }
-            ForEach(library.opened, id: \.id) { item in
-              Button(item.title) { project = item }
-            }
-            Divider()
-            Button("Refresh", systemImage: "arrow.clockwise") { Task { await space.refresh() } }
-            Button("Task history", systemImage: "clock.arrow.circlepath") { review(nil, width) }
-            Button("Settings", systemImage: "gear") { settings = true }.keyboardShortcut(",")
-            Button("Project library", systemImage: "books.vertical") { project = nil }
-            Button("Close project", systemImage: "xmark") {
-              perform { try await library.close(space) }
-            }
-            .disabled(space.running || !space.waiting.isEmpty)
-          } label: {
-            HStack(spacing: 5) {
-              Image(systemName: "shippingbox")
-              if width > 480 { Text(space.title).font(.headline).lineLimit(1) }
-              Image(systemName: "chevron.down").font(.caption)
-            }
-          }
-          Spacer(minLength: 0)
-          Picker("Workspace", selection: $editing) {
-            Text("Agent").tag(false)
-            Text("Editor").tag(true)
-          }.pickerStyle(.segmented).frame(maxWidth: 164)
-          Spacer(minLength: 0)
-          Button {
-            queue = true
-          } label: {
-            Image(
-              systemName: space.paused != nil ? "exclamationmark.circle" : "list.bullet.rectangle"
-            )
-            .foregroundStyle(space.paused != nil ? Color.orange : Color.primary)
-            if !space.waiting.isEmpty { Text("\(space.waiting.count)").font(.caption) }
-          }.accessibilityLabel("Task queue")
-          Button(editing ? "Chat" : "Review", systemImage: "sidebar.right") {
-            if width < 694 { drawer = .inspector } else { right.wrappedValue.toggle() }
-          }.labelStyle(.iconOnly).keyboardShortcut("r", modifiers: [.command, .option])
-        }.buttonStyle(.plain).padding(.horizontal, 14).frame(height: 54)
-        Divider()
-        HStack(spacing: 0) {
-          if hasLeft {
-            side.frame(width: l)
-            SplitHandle(
-              width: leftSize, actual: l, bounds: 210...max(210, budget - r),
-              initial: editing ? 232 : 252, direction: 1)
-          }
-          if editing { editor } else { conversation(width) }
-          if hasRight {
-            SplitHandle(
-              width: rightSize, actual: r, bounds: 320...max(320, budget - l),
-              initial: editing ? 360 : 390, direction: -1)
-            inspector(width).frame(width: r)
-          }
+    NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
+      side.navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 380)
+    } detail: {
+      Group { if editing { editor } else { conversation } }
+        // A narrow toolbar drops its center item, so the switch gets its own row there.
+        .safeAreaBar(edge: .top) {
+          if compact { modePicker.padding(.horizontal, 16).padding(.bottom, 8) }
         }
-      }
-      .sheet(item: $drawer) { panel in
-        NavigationStack {
-          Group { if panel == .sidebar { side } else { inspector(width) } }
-            .toolbar { Button("Done") { drawer = nil } }
+        .navigationTitle(space.title).navigationBarTitleDisplayMode(.inline)
+        .toolbar { tools }
+        .toolbarOverflowMenu { more }
+        .inspector(isPresented: panel) {
+          inspector.inspectorColumnWidth(min: 300, ideal: 360, max: 560)
         }
-      }
-      .sheet(isPresented: $queue) {
-        QueueView(space: space) { id in
-          selected = id
-          editing = false
-        }
-      }
-      .onChange(of: space.needsRecovery, initial: true) { _, value in if value { queue = true } }
     }
+    .sheet(isPresented: $queue) {
+      QueueView(space: space) { id in
+        selected = id
+        editing = false
+      }
+    }
+    .onChange(of: space.needsRecovery, initial: true) { _, value in if value { queue = true } }
     .onChange(of: space.id, initial: true) { _, _ in
       if selected == nil { selected = thread.id }
       reviewID = nil
+      undoing = false
       query = ""
       resolving = nil
       queue = space.needsRecovery
     }
     .alert(
-      "Workspace",
+      "Something needs your attention",
       isPresented: Binding(get: { space.error != nil }, set: { _ in space.error = nil })
     ) {
       Button("OK") {}
@@ -170,11 +90,11 @@ struct Studio: View {
       Text(space.error ?? "")
     }
     .confirmationDialog(
-      "Resolve \(resolving?.path ?? "file")",
+      "Which version of \(resolving?.path ?? "this file") do you want?",
       isPresented: Binding(get: { resolving != nil }, set: { _ in resolving = nil }),
       titleVisibility: .visible, presenting: resolving
     ) { doc in
-      Button("Reload and Discard Draft", role: .destructive) {
+      Button("Use the Saved File", role: .destructive) {
         perform {
           guard let value = try await space.disk.read(doc.path) else {
             throw Issue("File was deleted.")
@@ -182,175 +102,254 @@ struct Studio: View {
           space.update(doc, value)
         }
       }
-      Button("Overwrite Disk with Draft", role: .destructive) {
+      Button("Use What I Typed Here", role: .destructive) {
         perform { try await space.save(doc, force: true) }
       }
+    } message: { _ in
+      Text("The file changed outside this editor. The version you don't choose will be lost.")
     }
+  }
+  var modePicker: some View {
+    Picker("View", selection: $editing) {
+      Text("Chat").tag(false)
+      Text("Code").tag(true)
+    }.pickerStyle(.segmented)
+  }
+  @ToolbarContentBuilder var tools: some ToolbarContent {
+    if !compact {
+      ToolbarItem(placement: .principal) { modePicker.frame(width: 150) }.visibilityPriority(.high)
+    }
+    if space.paused != nil || !space.waiting.isEmpty {
+      ToolbarItem(placement: .primaryAction) {
+        Button(
+          space.paused != nil ? "Needs attention" : "Up next: \(space.waiting.count)",
+          systemImage: space.paused != nil ? "exclamationmark.triangle" : "list.bullet"
+        ) { queue = true }
+      }
+    }
+    ToolbarItem(placement: .primaryAction) {
+      Button("Run", systemImage: "play.fill") { play() }
+        .buttonStyle(.glassProminent).keyboardShortcut("r")
+        .accessibilityHint("Opens your app in Swift Playground")
+    }.visibilityPriority(.high)
+    if !(compact && editing) {
+      ToolbarItem(placement: .primaryAction) {
+        Button(editing ? "Chat panel" : "Changes", systemImage: "sidebar.right") {
+          panel.wrappedValue.toggle()
+        }.keyboardShortcut("r", modifiers: [.command, .option])
+      }
+    }
+  }
+  @ViewBuilder var more: some View {
+    Button("New Chat", systemImage: "square.and.pencil") { newChat() }.keyboardShortcut("n")
+    Button("Show or Hide Sidebar", systemImage: "sidebar.left") {
+      if compact {
+        compactColumn = .sidebar
+      } else {
+        columns = columns == .detailOnly ? .all : .detailOnly
+      }
+    }.keyboardShortcut("b", modifiers: [.command, .option])
+    Divider()
+    Button("Up Next", systemImage: "list.bullet") { queue = true }
+    Button("History", systemImage: "clock.arrow.circlepath") { review(nil) }
+    Button("Refresh Files", systemImage: "arrow.clockwise") { Task { await space.refresh() } }
+    Divider()
+    Button("Settings", systemImage: "gear") { settings = true }.keyboardShortcut(",")
+    Button("Close Project", systemImage: "xmark") { perform { try await library.close(space) } }
+      .disabled(space.running || !space.waiting.isEmpty)
   }
   func perform(_ action: @escaping () async throws -> Void) {
     Task { do { try await action() } catch { space.error = error.localizedDescription } }
   }
-  var browser: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("Project").font(.title3.bold()).padding(.horizontal, 8)
-      HStack {
-        Image(systemName: "magnifyingglass")
-        TextField("Search project", text: $query).textInputAutocapitalization(.never)
-          .autocorrectionDisabled()
-        if !query.isEmpty {
-          Button {
-            query = ""
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-          }
-        }
-      }.foregroundStyle(.secondary).padding(9).background(.background, in: .rect(cornerRadius: 11))
-        .font(.subheadline)
-      ScrollView {
-        LazyVStack(spacing: 3) {
-          if query.isEmpty {
-            ForEach(space.files, id: \.self) { path in row(path, nil) }
-          } else {
-            ForEach(hits) { hit in row(hit.path, hit) }
-            if hits.isEmpty { Text("No results").foregroundStyle(.secondary).padding() }
-          }
+  func play() {
+    perform {
+      for doc in space.tabs where doc.dirty { try await space.save(doc) }
+      let url = space.disk.root
+      UIApplication.shared.open(url) { opened in
+        if !opened && !OpenIn.show(url) {
+          space.error = "Couldn't hand the project to another app. Open it in Swift Playground."
         }
       }
-    }.padding(.horizontal, 12).padding(.top, 18).frame(
-      maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading
-    ).background(Color.surface)
-      .task(id: query) {
-        let term = query
-        hits = []
-        guard !term.isEmpty else { return }
-        do {
-          try await Task.sleep(for: .milliseconds(250))
-          let result = try await space.disk.search(term)
-          if !Task.isCancelled { hits = result }
-        } catch is CancellationError {} catch { space.error = error.localizedDescription }
-      }
+    }
   }
-  func row(_ path: String, _ hit: Hit?) -> some View {
-    Button {
-      Task {
-        await space.open(path, line: hit?.line)
-        drawer = nil
-      }
-    } label: {
-      HStack(alignment: .top) {
-        Image(systemName: path.hasSuffix(".swift") ? "swift" : "doc").foregroundStyle(
-          path.hasSuffix(".swift") ? Color.orange : Color.secondary)
-        VStack(alignment: .leading, spacing: 4) {
-          Text(path).lineLimit(2).truncationMode(.middle)
-          if let hit {
-            Text("\(hit.line)  \(hit.text)").font(.caption.monospaced()).lineLimit(2)
-              .foregroundStyle(.secondary)
+  var browser: some View {
+    List(
+      selection: Binding(
+        get: { query.isEmpty ? space.selected?.path : nil },
+        set: { if let path = $0 { open(path) } })
+    ) {
+      if query.isEmpty {
+        Section("Files") {
+          ForEach(space.files, id: \.self) { path in
+            Label(path, systemImage: path.hasSuffix(".swift") ? "swift" : "doc")
+              .lineLimit(2).truncationMode(.middle).tag(path)
           }
         }
-        Spacer(minLength: 0)
-      }.font(.subheadline).padding(9).background(
-        space.selected?.path == path ? Color.ink.opacity(0.13) : Color.clear,
-        in: .rect(cornerRadius: 10))
-    }.buttonStyle(.plain)
+      } else {
+        ForEach(hits) { hit in
+          Button {
+            open(hit.path, line: hit.line)
+          } label: {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("\(hit.path), line \(hit.line)").font(.subheadline)
+              Text(hit.text.trimmingCharacters(in: .whitespaces)).font(.caption.monospaced())
+                .lineLimit(2).foregroundStyle(.secondary)
+            }
+          }
+        }
+      }
+    }
+    .listStyle(.sidebar)
+    .overlay { if !query.isEmpty && hits.isEmpty { ContentUnavailableView.search(text: query) } }
+    .searchable(text: $query, placement: .sidebar, prompt: "Search your code")
+    .textInputAutocapitalization(.never).autocorrectionDisabled()
+    .task(id: query) {
+      let term = query
+      hits = []
+      guard !term.isEmpty else { return }
+      do {
+        try await Task.sleep(for: .milliseconds(250))
+        let result = try await space.disk.search(term)
+        if !Task.isCancelled { hits = result }
+      } catch is CancellationError {} catch { space.error = error.localizedDescription }
+    }
+  }
+  func open(_ path: String, line: Int? = nil) {
+    Task {
+      await space.open(path, line: line)
+      compactColumn = .detail
+    }
   }
   var editor: some View {
     VStack(spacing: 0) {
       if let doc = space.selected {
-        ScrollViewReader { reader in
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 0) {
-              ForEach(space.tabs) { tab in
-                HStack(spacing: 10) {
-                  Button {
-                    space.selected = tab
-                  } label: {
-                    Text((tab.path as NSString).lastPathComponent + (tab.dirty ? " •" : "")).font(
-                      .subheadline)
-                  }
-                  Button {
-                    perform { try await space.close(tab) }
-                  } label: {
-                    Image(systemName: "xmark").font(.caption).padding(4)
-                  }
-                }.padding(.horizontal, 14).frame(height: 43).background(
-                  tab === doc ? Color.ink.opacity(0.07) : .clear
-                )
-                .overlay(alignment: .bottom) {
-                  if tab === doc { Rectangle().fill(Color.ink).frame(height: 2) }
-                }.id(tab.id)
-              }
-            }.buttonStyle(.plain)
-          }.onChange(of: doc.id) { _, id in reader.scrollTo(id) }
-        }
-        Divider()
+        if space.tabs.count > 1 { tabs(doc) }
         if doc.conflict {
-          Button("File changed elsewhere • Resolve") { resolving = doc }.padding(8)
+          Button("This file changed somewhere else. Choose a version.", systemImage: "exclamationmark.triangle") {
+            resolving = doc
+          }.buttonStyle(.bordered).tint(.orange).padding(8)
         }
         Editor(doc: doc, space: space).id(doc.id).disabled(
-          space.undoing || space.committing.contains(doc.path))
-        Divider()
-        HStack {
-          Button("Add selection", systemImage: "text.badge.plus") {
-            guard let range = Range(doc.selection, in: doc.text), !range.isEmpty else { return }
-            let line = doc.text[..<range.lowerBound].filter { $0 == "\n" }.count + 1
-            thread.data.attachments.append(
-              Attachment(
-                path: doc.path, excerpt: String(doc.text[range]), offset: doc.selection.location,
-                line: line))
-            space.persist()
-            editing = false
-          }.disabled(doc.selection.length == 0).labelStyle(.iconOnly)
-          Text(doc.path).lineLimit(1).truncationMode(.middle)
-          Spacer()
-          Button(doc.conflict ? "Conflict" : doc.dirty ? "Save" : "Saved") {
-            if doc.conflict { resolving = doc } else { perform { try await space.save(doc) } }
-          }.keyboardShortcut("s")
-        }.font(.caption.monospaced()).foregroundStyle(.secondary).padding(10)
+          space.undoing || space.committing.contains(doc.path)
+        )
+        .safeAreaBar(edge: .bottom) { editorBar(doc) }
       } else {
-        ContentUnavailableView("Select a file", systemImage: "doc.text")
+        ContentUnavailableView(
+          "Choose a file", systemImage: "doc.text",
+          description: Text("Pick a file from the sidebar to see its code."))
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+  func tabs(_ doc: Document) -> some View {
+    ScrollViewReader { reader in
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 4) {
+          ForEach(space.tabs) { tab in
+            let name = (tab.path as NSString).lastPathComponent
+            HStack(spacing: 0) {
+              Button(name + (tab.dirty ? " •" : "")) { space.selected = tab }
+                .font(.subheadline.weight(tab === doc ? .semibold : .regular))
+                .frame(minHeight: 44).padding(.leading, 14)
+                .accessibilityLabel(name + (tab.dirty ? ", not saved yet" : ""))
+                .accessibilityAddTraits(tab === doc ? .isSelected : [])
+              Button("Close \(name)", systemImage: "xmark") {
+                perform { try await space.close(tab) }
+              }.labelStyle(.iconOnly).font(.caption).foregroundStyle(.secondary)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .background(tab === doc ? AnyShapeStyle(.fill.secondary) : AnyShapeStyle(.clear), in: .capsule)
+            .id(tab.id)
+          }
+        }.buttonStyle(.plain).padding(.horizontal, 10)
+      }.onChange(of: doc.id) { _, id in reader.scrollTo(id) }
+    }
+  }
+  func editorBar(_ doc: Document) -> some View {
+    HStack(spacing: 8) {
+      if doc.selection.length > 0 {
+        Button("Explain This", systemImage: "questionmark.bubble") { ask(doc, explain: true) }
+        Button("Attach", systemImage: "text.badge.plus") { ask(doc, explain: false) }
+          .accessibilityLabel("Attach to chat")
+      }
+      Spacer(minLength: 0)
+      Button("Find", systemImage: "magnifyingglass") { doc.finding = true }.labelStyle(.iconOnly)
+      Button(doc.conflict ? "Choose Version" : doc.dirty ? "Save" : "Saved") {
+        if doc.conflict { resolving = doc } else { perform { try await space.save(doc) } }
+      }.keyboardShortcut("s")
+    }.buttonStyle(.glass).controlSize(.large).font(.subheadline).lineLimit(1)
+      .padding(.horizontal, 14).padding(.vertical, 8)
+  }
+  func ask(_ doc: Document, explain: Bool) {
+    guard let range = Range(doc.selection, in: doc.text), !range.isEmpty else { return }
+    let line = doc.text[..<range.lowerBound].filter { $0 == "\n" }.count + 1
+    thread.data.attachments.append(
+      Attachment(
+        path: doc.path, excerpt: String(doc.text[range]), offset: doc.selection.location,
+        line: line))
+    if explain {
+      thread.data.mode = .ask
+      if thread.data.draft.isEmpty { thread.data.draft = "Explain this code step by step." }
+    }
+    space.persist()
+    if compact { editing = false } else { showChat = true }
   }
   func newChat() {
     selected = space.newChat().id
     editing = false
-    drawer = nil
+    compactColumn = .detail
   }
-  func review(_ id: UUID?, _ width: Double) {
+  func review(_ id: UUID?, undo: Bool = false) {
     editing = false
     reviewID = id
+    undoing = undo
     showReview = true
-    drawer = width < 694 ? .inspector : nil
   }
   @ViewBuilder var side: some View {
-    if editing {
-      browser
-    } else {
-      ChatSidebar(
-        space: space, selected: thread.id,
-        choose: { item, chat in
-          selection[item.id] = chat.id
-          project = item
-          drawer = nil
-        }, newChat: newChat,
-        libraryAction: {
-          drawer = nil
-          project = nil
-        })
+    Group {
+      if editing {
+        browser
+      } else {
+        ChatSidebar(
+          space: space, selected: thread.id,
+          choose: { item, chat in
+            selection[item.id] = chat.id
+            project = item
+            compactColumn = .detail
+          }, newChat: newChat)
+      }
+    }
+    .navigationTitle(space.title)
+    .toolbar {
+      ToolbarItem(placement: .bottomBar) {
+        Menu("Projects", systemImage: "square.grid.2x2") {
+          Button("All Projects", systemImage: "square.grid.2x2") { project = nil }
+          if library.opened.count > 1 {
+            Section("Open now") {
+              ForEach(library.opened, id: \.id) { item in
+                Button(item.title) { project = item }.disabled(item === space)
+              }
+            }
+          }
+          Section {
+            Button("Open Project…", systemImage: "folder") { pick(false) }
+            Button("Open Folder…", systemImage: "folder.badge.plus") { pick(true) }
+          }
+        }.labelStyle(.titleAndIcon)
+      }
     }
   }
-  func conversation(_ width: Double) -> some View {
+  var conversation: some View {
     ChatPane(
       space: space, chat: thread, provider: provider, settings: $settings, queue: $queue,
-      select: { selected = $0 }, review: { review($0, width) }
+      select: { selected = $0 }, review: { review($0, undo: $1) }
     ).id(thread.id)
   }
-  @ViewBuilder func inspector(_ width: Double) -> some View {
+  @ViewBuilder var inspector: some View {
     if editing {
-      conversation(width)
+      conversation
     } else {
-      ReviewPane(space: space, run: $reviewID) { path in
-        drawer = nil
+      ReviewPane(space: space, run: $reviewID, resolving: $undoing) { path in
+        if compact { showReview = false }
         editing = true
         Task { await space.open(path) }
       }.id(space.id)

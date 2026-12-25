@@ -5,7 +5,6 @@ struct ChatSidebar: View {
   let selected: UUID
   let choose: (Workspace, Conversation) -> Void
   let newChat: () -> Void
-  let libraryAction: () -> Void
   @Environment(Library.self) var library
   @State private var filter = ""
   @State private var archive = false
@@ -14,42 +13,41 @@ struct ChatSidebar: View {
   @State private var deleting: Conversation?
   @State private var container: Workspace?
   var body: some View {
-    VStack(spacing: 12) {
-      Button(action: newChat) {
-        Label("New chat", systemImage: "square.and.pencil").frame(
-          maxWidth: .infinity, alignment: .leading
-        ).padding(6)
-      }.buttonStyle(.borderedProminent)
-      HStack {
-        Image(systemName: "magnifyingglass")
-        TextField("Search chats", text: $filter).autocorrectionDisabled()
-      }.padding(9).background(.background, in: .rect(cornerRadius: 10))
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 6) {
-          ForEach(library.opened, id: \.id) { item in
-            Button {
-              choose(item, item.chats[0])
-            } label: {
-              Label(item.title, systemImage: "folder").font(.subheadline.bold()).lineLimit(1)
-            }.buttonStyle(.plain).padding(.top, 10)
-            ForEach(visible(item)) { chat in
-              row(item, chat)
-            }
+    List(
+      selection: Binding<UUID?>(
+        get: { selected },
+        set: { id in
+          for item in library.opened {
+            if let chat = item.chats.first(where: { $0.id == id }) { choose(item, chat) }
           }
+        })
+    ) {
+      ForEach(library.opened, id: \.id) { item in
+        Section(library.opened.count > 1 ? item.title : archive ? "Archived" : "Chats") {
+          ForEach(visible(item)) { chat in row(item, chat).tag(chat.id) }
         }
       }
-      Divider()
-      Button {
-        archive.toggle()
-      } label: {
-        Label(archive ? "Back to chats" : "Archive", systemImage: "archivebox").frame(
-          maxWidth: .infinity, alignment: .leading)
+    }
+    .listStyle(.sidebar)
+    .overlay {
+      if library.opened.allSatisfy({ visible($0).isEmpty }) {
+        if filter.isEmpty {
+          ContentUnavailableView(
+            archive ? "No archived chats" : "No chats", systemImage: "bubble.left")
+        } else {
+          ContentUnavailableView.search(text: filter)
+        }
       }
-      Button(action: libraryAction) {
-        Label("Project library", systemImage: "square.grid.2x2").frame(
-          maxWidth: .infinity, alignment: .leading)
+    }
+    .searchable(text: $filter, placement: .sidebar, prompt: "Search chats")
+    .toolbar {
+      ToolbarItem(placement: .primaryAction) {
+        Button("New Chat", systemImage: "square.and.pencil", action: newChat)
       }
-    }.font(.subheadline).padding(14).background(Color.surface)
+      ToolbarItem(placement: .bottomBar) {
+        Toggle("Archived Chats", systemImage: "archivebox", isOn: $archive)
+      }
+    }
       .alert(
         "Rename chat",
         isPresented: Binding(get: { rename != nil }, set: { if !$0 { rename = nil } }),
@@ -63,7 +61,7 @@ struct ChatSidebar: View {
         Button("Cancel", role: .cancel) {}
       }
       .confirmationDialog(
-        "Delete chat? Project files and checkpoints will be kept.",
+        "Delete this chat? Your project and its change history will be kept.",
         isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
         titleVisibility: .visible, presenting: deleting
       ) { chat in
@@ -80,51 +78,58 @@ struct ChatSidebar: View {
     }
   }
   func row(_ item: Workspace, _ chat: Conversation) -> some View {
-    HStack(spacing: 5) {
-      Button {
-        choose(item, chat)
-      } label: {
-        HStack(spacing: 6) {
-          if item.current?.chat == chat.id {
-            if item.paused != nil {
-              Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
-            } else {
-              ProgressView().controlSize(.small)
-            }
-          } else if item.pendingWork(chat) {
-            Image(systemName: "clock")
-          } else if chat.data.finished {
-            Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
-          }
-          if chat.data.pinned { Image(systemName: "pin.fill").foregroundStyle(Color.ink) }
-          Text(chat.data.title).lineLimit(1)
-          Spacer(minLength: 0)
-        }.contentShape(Rectangle())
-      }.buttonStyle(.plain)
-      Menu {
-        Button("Rename") {
-          container = item
-          title = chat.data.title
-          rename = chat
-        }
-        Button(chat.data.pinned ? "Unpin" : "Pin") {
-          chat.data.pinned.toggle()
-          item.persist()
-        }
-        Button(archive ? "Unarchive" : "Archive") {
-          chat.data.archived.toggle()
-          item.persist()
-        }.disabled(item.pendingWork(chat))
-        Button("Delete", role: .destructive) {
-          container = item
-          deleting = chat
-        }.disabled(item.pendingWork(chat))
-      } label: {
-        Image(systemName: "ellipsis").frame(width: 25, height: 28)
+    HStack(spacing: 8) {
+      Text(chat.data.title).lineLimit(1)
+      Spacer(minLength: 0)
+      if chat.data.pinned {
+        Image(systemName: "pin.fill").foregroundStyle(.secondary).accessibilityLabel("Pinned")
       }
-    }.padding(6).background(
-      selected == chat.id && space === item ? Color.ink.opacity(0.12) : .clear,
-      in: .rect(cornerRadius: 9))
+      if item.current?.chat == chat.id {
+        if item.paused != nil {
+          Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+            .accessibilityLabel("Needs attention")
+        } else {
+          ProgressView().controlSize(.small).accessibilityLabel("Working")
+        }
+      } else if item.pendingWork(chat) {
+        Image(systemName: "clock").foregroundStyle(.secondary).accessibilityLabel("Waiting")
+      }
+    }
+    .swipeActions(edge: .leading) { pin(item, chat) }
+    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+      delete(item, chat)
+      store(item, chat)
+    }
+    .contextMenu {
+      Button("Rename", systemImage: "pencil") {
+        container = item
+        title = chat.data.title
+        rename = chat
+      }
+      pin(item, chat)
+      store(item, chat)
+      delete(item, chat)
+    }
+  }
+  func pin(_ item: Workspace, _ chat: Conversation) -> some View {
+    Button(
+      chat.data.pinned ? "Unpin" : "Pin", systemImage: chat.data.pinned ? "pin.slash" : "pin"
+    ) {
+      chat.data.pinned.toggle()
+      item.persist()
+    }.tint(.orange)
+  }
+  func store(_ item: Workspace, _ chat: Conversation) -> some View {
+    Button(chat.data.archived ? "Unarchive" : "Archive", systemImage: "archivebox") {
+      chat.data.archived.toggle()
+      item.persist()
+    }.disabled(item.pendingWork(chat))
+  }
+  func delete(_ item: Workspace, _ chat: Conversation) -> some View {
+    Button("Delete", systemImage: "trash", role: .destructive) {
+      container = item
+      deleting = chat
+    }.tint(.red).disabled(item.pendingWork(chat))
   }
 }
 
@@ -140,26 +145,26 @@ struct QueueView: View {
           Section("Needs attention") {
             Text(paused)
             if !space.conflicts.isEmpty {
-              Text("Open Task history and review the interrupted edit before continuing.")
+              Text("Open History and check the unfinished edit before continuing.")
             }
-            Button("Resume queue") { space.resumeQueue() }.disabled(
+            Button("Try again") { space.resumeQueue() }.disabled(
               !space.conflicts.isEmpty || space.running)
             if space.current != nil {
-              Button("Skip and continue") { space.skip() }.disabled(
+              Button("Skip this one") { space.skip() }.disabled(
                 space.running || !space.conflicts.isEmpty)
             }
-            Button("Discard unfinished tasks", role: .destructive) { discard = true }.disabled(
+            Button("Clear everything unfinished", role: .destructive) { discard = true }.disabled(
               space.running)
           }
         }
         if let task = space.current {
-          Section(space.running ? "Running" : "Interrupted") {
+          Section(space.running ? "Working on" : "Stopped") {
             row(task)
-            if space.running { Button("Stop task", role: .destructive) { space.job?.cancel() } }
+            if space.running { Button("Stop", role: .destructive) { space.job?.cancel() } }
           }
         }
         Section("Waiting") {
-          if space.waiting.isEmpty { Text("No waiting tasks").foregroundStyle(.secondary) }
+          if space.waiting.isEmpty { Text("Nothing waiting").foregroundStyle(.secondary) }
           ForEach(space.waiting) { row($0) }.onMove { indices, target in
             space.waiting.move(fromOffsets: indices, toOffset: target)
             space.persist()
@@ -168,16 +173,16 @@ struct QueueView: View {
             space.persist()
           }
         }
-      }.navigationTitle(space.title).navigationBarTitleDisplayMode(.inline)
+      }.navigationTitle("Up Next").navigationBarTitleDisplayMode(.inline)
         .toolbar {
           EditButton()
           Button("Done") { dismiss() }
         }
         .confirmationDialog(
-          "Keep completed edits and discard remaining work?", isPresented: $discard,
+          "Clear unfinished work? Changes already made will stay.", isPresented: $discard,
           titleVisibility: .visible
         ) {
-          Button("Discard", role: .destructive) { space.skip(discardAll: true) }
+          Button("Clear", role: .destructive) { space.skip(discardAll: true) }
         }
     }
   }
@@ -188,7 +193,7 @@ struct QueueView: View {
     } label: {
       VStack(alignment: .leading) {
         Text(task.prompt).lineLimit(3)
-        Text("\(task.mode.rawValue) · \(task.provider.name) · \(task.provider.address)").font(
+        Text("\(task.mode.title) · \(task.provider.name) · \(task.provider.address)").font(
           .caption
         ).foregroundStyle(.secondary)
         if task.started {

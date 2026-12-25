@@ -5,11 +5,14 @@ struct Editor: UIViewRepresentable {
   let doc: Document
   let space: Workspace
   @Environment(\.colorScheme) var scheme
+  @Environment(\.dynamicTypeSize) var typeSize
   func makeCoordinator() -> Delegate { Delegate(doc, space) }
   func makeUIView(context: Context) -> UITextView {
     let v = UITextView()
     v.backgroundColor = .clear
-    v.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
+    v.font = Delegate.font
+    v.isFindInteractionEnabled = true
+    v.accessibilityLabel = "Code in " + doc.path
     v.textContainerInset = UIEdgeInsets(top: 18, left: 14, bottom: 80, right: 14)
     v.autocapitalizationType = .none
     v.autocorrectionType = .no
@@ -20,6 +23,7 @@ struct Editor: UIViewRepresentable {
     v.inlinePredictionType = .no
     v.alwaysBounceVertical = true
     v.delegate = context.coordinator
+    context.coordinator.addKeys(to: v)
     return v
   }
   func updateUIView(_ v: UITextView, context: Context) {
@@ -32,8 +36,9 @@ struct Editor: UIViewRepresentable {
       v.scrollRangeToVisible(v.selectedRange)
       delegate.color(v)
     }
-    if delegate.scheme != scheme {
+    if delegate.scheme != scheme || delegate.typeSize != typeSize {
       delegate.scheme = scheme
+      delegate.typeSize = typeSize
       delegate.color(v)
     }
     if let line = doc.jump {
@@ -46,11 +51,22 @@ struct Editor: UIViewRepresentable {
       v.scrollRangeToVisible(v.selectedRange)
       DispatchQueue.main.async { doc.jump = nil }
     }
+    if doc.finding {
+      DispatchQueue.main.async {
+        doc.finding = false
+        v.findInteraction?.presentFindNavigator(showingReplace: false)
+      }
+    }
   }
   final class Delegate: NSObject, UITextViewDelegate {
     let doc: Document
     let space: Workspace
     var scheme: ColorScheme?
+    var typeSize: DynamicTypeSize?
+    static var font: UIFont {
+      UIFontMetrics(forTextStyle: .body).scaledFont(
+        for: .monospacedSystemFont(ofSize: 15, weight: .regular))
+    }
     static let pattern = try! NSRegularExpression(
       pattern:
         #"(?s:/\*.*?\*/)|//[^\n]*|"(?:\\.|[^"\\])*"|\b(?:actor|func|var|let|struct|enum|case|class|import|private|public|internal|final|override|extension|protocol|return|some|any|if|else|switch|in|for|guard|while|try|throws|throw|catch|do|async|await|self|true|false|nil|init|static|typealias|where|as|is|mutating|inout|defer)\b|@\w+|\b[A-Z]\w*|\b\d+(?:\.\d+)?\b"#
@@ -58,6 +74,35 @@ struct Editor: UIViewRepresentable {
     init(_ doc: Document, _ space: Workspace) {
       self.doc = doc
       self.space = space
+    }
+    // Symbols that take several taps to reach on the on-screen keyboard.
+    func addKeys(to v: UITextView) {
+      func key(_ title: String, _ label: String, _ text: String) -> UIBarButtonItem {
+        let item = UIBarButtonItem(
+          title: title, primaryAction: UIAction(title: title) { [weak v] _ in v?.insertText(text) })
+        item.accessibilityLabel = label
+        return item
+      }
+      let keys = [
+        key("Tab", "Indent", "    "), key("{", "Open brace", "{"), key("}", "Close brace", "}"),
+        key("(", "Open parenthesis", "("), key(")", "Close parenthesis", ")"),
+        key("\"", "Quote", "\""), key(".", "Period", "."), key("=", "Equals", "="),
+      ]
+      if UIDevice.current.userInterfaceIdiom == .pad {
+        // The iPad shortcut bar already has Undo and Redo.
+        v.inputAssistantItem.trailingBarButtonGroups = [
+          UIBarButtonItemGroup(barButtonItems: keys, representativeItem: nil)
+        ]
+      } else {
+        let undo = UIBarButtonItem(
+          image: UIImage(systemName: "arrow.uturn.backward"),
+          primaryAction: UIAction { [weak v] _ in v?.undoManager?.undo() })
+        undo.accessibilityLabel = "Undo"
+        let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        bar.items = [undo] + keys.flatMap { [.flexibleSpace(), $0] }
+        bar.sizeToFit()
+        v.inputAccessoryView = bar
+      }
     }
     func textViewDidChangeSelection(_ v: UITextView) { doc.selection = v.selectedRange }
     func textViewDidChange(_ v: UITextView) {
@@ -69,7 +114,7 @@ struct Editor: UIViewRepresentable {
       let storage = v.textStorage
       let all = NSRange(location: 0, length: storage.length)
       let attrs: [NSAttributedString.Key: Any] = [
-        .font: UIFont.monospacedSystemFont(ofSize: 15, weight: .regular),
+        .font: Self.font,
         .foregroundColor: UIColor.label,
       ]
       storage.beginEditing()

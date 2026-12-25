@@ -26,12 +26,12 @@ private struct DiffText: View {
 struct ReviewPane: View {
   let space: Workspace
   @Binding var run: UUID?
+  @Binding var resolving: Bool
   let edit: (String) -> Void
   @State private var snapshot: Recovery?
   @State private var path: String?
   @State private var bodyText = ""
   @State private var failure: String?
-  @State private var resolving = false
   @State private var confirm = false
   @State private var files = false
   @State private var refresh = UUID()
@@ -46,7 +46,7 @@ struct ReviewPane: View {
         browse
       } else if let run {
         HStack {
-          Button("History", systemImage: "chevron.left") { self.run = nil }
+          Button("All changes", systemImage: "chevron.left") { self.run = nil }
           Spacer()
           Button("Refresh", systemImage: "arrow.clockwise") { refresh = UUID() }.labelStyle(
             .iconOnly)
@@ -59,14 +59,14 @@ struct ReviewPane: View {
             }
           }.id(run)
           if resolving {
-            Button("Confirm choices…") { confirm = true }.buttonStyle(.borderedProminent)
+            Button("Continue…") { confirm = true }.buttonStyle(.borderedProminent)
               .disabled(snapshot.files.contains { $0.restore == nil } || space.running)
             Button("Cancel") {
               resolving = false
               refresh = UUID()
             }
           } else {
-            Button("Review undo", systemImage: "arrow.uturn.backward") {
+            Button("Undo changes…", systemImage: "arrow.uturn.backward") {
               refresh = UUID()
               resolving = true
             }
@@ -74,7 +74,8 @@ struct ReviewPane: View {
           }
         }
       } else if space.runs.isEmpty {
-        ContentUnavailableView("No changes yet", systemImage: "doc.text.magnifyingglass")
+        ContentUnavailableView("No changes yet", systemImage: "doc.text.magnifyingglass",
+          description: Text("When the AI edits your project, you can see and undo it here."))
       } else {
         List(space.runs, id: \.self) { id in
           Button {
@@ -94,10 +95,11 @@ struct ReviewPane: View {
       }
       Spacer(minLength: 0)
     }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity)
-      .onChange(of: run) { _, _ in
-        resolving = false
+      .onChange(of: run) { _, id in
+        if id == nil { resolving = false }
         files = false
       }
+      .onChange(of: resolving) { _, value in if value { files = false } }
       .task(id: [run, refresh, space.history.last?.id]) {
         snapshot = nil
         failure = nil
@@ -108,10 +110,10 @@ struct ReviewPane: View {
         } catch { if !Task.isCancelled { failure = error.localizedDescription } }
       }
       .confirmationDialog(
-        "Apply undo to \(space.title)?", isPresented: $confirm, titleVisibility: .visible,
+        "Undo these changes?", isPresented: $confirm, titleVisibility: .visible,
         presenting: snapshot
       ) { state in
-        Button("Apply choices", role: .destructive) {
+        Button("Undo Changes", role: .destructive) {
           Task {
             do {
               try await space.apply(state)
@@ -135,26 +137,26 @@ struct ReviewPane: View {
     VStack(alignment: .leading, spacing: 8) {
       Button(file.id, systemImage: "doc.text") { edit(file.id) }.lineLimit(2)
       if resolving && file.conflict {
-        Label("Changed since this task", systemImage: "exclamationmark.triangle").foregroundStyle(
+        Label("Edited again after this change", systemImage: "exclamationmark.triangle").foregroundStyle(
           .orange)
-        if file.draft != nil { Text("Restoring discards your unsaved draft.").font(.caption) }
-        Text("Current → before task").font(.caption.bold())
+        if file.draft != nil { Text("Going back also removes what you typed since.").font(.caption) }
+        Text("Now → before the change").font(.caption.bold())
         DiffText(before: file.draft ?? file.current, after: file.before)
         if file.draft != nil {
-          DisclosureGroup("Disk → draft") { DiffText(before: file.current, after: file.draft) }
+          DisclosureGroup("Saved file → what you typed") { DiffText(before: file.current, after: file.draft) }
         }
         Picker(
           "Resolve",
           selection: Binding(get: { file.restore }, set: { snapshot?.files[index].restore = $0 })
         ) {
           Text("Choose").tag(nil as Bool?)
-          Text("Keep current").tag(false as Bool?)
-          Text(file.before == nil ? "Delete" : "Restore").tag(true as Bool?)
+          Text("Keep now").tag(false as Bool?)
+          Text(file.before == nil ? "Delete" : "Go back").tag(true as Bool?)
         }.pickerStyle(.segmented)
       } else {
         DiffText(before: file.before, after: file.after)
         if resolving {
-          Text(file.before == nil ? "Delete created file" : "Restore previous version").font(
+          Text(file.before == nil ? "This new file will be deleted" : "This file will go back to how it was").font(
             .caption.bold())
         }
       }
@@ -174,7 +176,7 @@ struct ReviewPane: View {
           failure = error.localizedDescription
         }
       }
-      Button("Open in Editor") { edit(path) }
+      Button("Open in Code") { edit(path) }
     } else {
       List(space.files, id: \.self) { file in Button(file) { path = file } }.listStyle(.plain)
     }

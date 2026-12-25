@@ -8,6 +8,7 @@ import SwiftUI
   var revision = 0
   var selection = NSRange(location: 0, length: 0)
   var jump: Int?
+  var finding = false
   var timer: Task<Void, Never>?
   var dirty: Bool { text != saved }
   init(_ path: String, _ body: String) {
