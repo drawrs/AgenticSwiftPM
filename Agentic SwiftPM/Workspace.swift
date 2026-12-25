@@ -189,7 +189,7 @@ final class Access {
         throw Issue("Read-only task rejected a write.")
       }
       if name == "read_file", let path = args["path"] {
-        guard let value = try await disk.read(path) else { throw Issue("Missing file.") }
+        guard let value = try await disk.read(path) else { throw ToolError("File not found: \(path)") }
         note("Read " + path)
         return value
       }
@@ -203,7 +203,7 @@ final class Access {
       return try await disk.search(q).map { "\($0.path):\($0.line) \($0.text)" }.joined(
         separator: "\n")
     }
-    guard let path = args["path"] else { throw Issue("Missing path.") }
+    guard let path = args["path"] else { throw ToolError("Missing path.") }
     guard !blocked.contains(path) else { throw Issue("Conflict. Leave this file for the user.") }
     try await idle(path)
     if let doc = tabs.first(where: { $0.path == path }) {
@@ -214,25 +214,31 @@ final class Access {
     try await idle(path)
     busy.insert(path)
     defer { busy.remove(path) }
-    let current = try await disk.read(path)
+    let current: String?
+    do { current = try await disk.read(path) } catch let issue as Issue {
+      throw ToolError("\(path): \(issue.localizedDescription)")
+    }
     if let doc = tabs.first(where: { $0.path == path }), doc.dirty || doc.saved != current {
       throw Issue("File changed. Refresh before continuing.")
     }
     let text: String
     switch name {
     case "read_file":
-      guard let current else { throw Issue("File not found.") }
+      guard let current else { throw ToolError("File not found: \(path)") }
       seen[path] = current
       note("Read \(path)")
       return current
     case "create_file":
-      guard current == nil, let value = args["text"] else { throw Issue("Cannot create file.") }
+      guard current == nil else {
+        throw ToolError("\(path) already exists. Use read_file, then replace_text to change it.")
+      }
+      guard let value = args["text"] else { throw ToolError("Missing text.") }
       text = value
     case "replace_text":
       guard let current, let original = seen[path], let old = args["old"], !old.isEmpty,
         let new = args["new"],
         original.components(separatedBy: old).count == 2
-      else { throw Issue("Read file first and supply one unique match.") }
+      else { throw ToolError("Read \(path) first, then supply text that appears exactly once.") }
       guard current.components(separatedBy: old).count == 2 else {
         blocked.insert(path)
         throw Issue("Conflict in \(path). Kept your text.")

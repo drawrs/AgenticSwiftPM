@@ -165,7 +165,7 @@ struct Client {
       tool(
         "replace_text", "Replace exactly one unique literal in a previously read file.",
         ["path", "old", "new"]),
-      tool("create_file", "Create a new text file in an existing directory.", ["path", "text"]),
+      tool("create_file", "Create a new text file in an existing directory. Fails if it exists; use replace_text.", ["path", "text"]),
     ]
   func reply(_ messages: [JSON], tools: [JSON], progress: (Int) -> Void = { _ in }) async throws
     -> JSON

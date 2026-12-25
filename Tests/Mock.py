@@ -65,6 +65,11 @@ class Mock(BaseHTTPRequestHandler):
             tool("create_file", path="Bad.swift", text="bad")
         elif data["model"] == "echo":
             msg["content"] = last["content"]
+        elif data["model"] == "overwrite" and last["role"] == "user":
+            tool("create_file", path="ContentView.swift", text="rewrite")
+        elif last["role"] == "tool" and last["tool_call_id"] == "create_file":
+            assert "already exists" in last["content"]
+            tool("read_file", path="ContentView.swift")
         elif last["role"] == "user":
             tool("lookup" if data["tools"][0]["function"]["name"] == "lookup" else "list_files")
         elif last["tool_call_id"] == "lookup":

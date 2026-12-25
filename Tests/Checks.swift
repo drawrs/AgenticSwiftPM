@@ -123,6 +123,15 @@ import Foundation
       try require(reopened.log.last?.text == "Done", "tool result returned")
       try await reopened.apply(reopened.preview(reopened.runs[0]))
       try require(try await disk.read(path) == "edited externally", "agent edit undone")
+      provider.model = "overwrite"
+      chat.data.draft = "Rewrite the view"
+      _ = reopened.enqueue(chat, provider: provider)
+      await reopened.job?.value
+      try require(
+        reopened.paused == nil && reopened.log.last?.text == "Done",
+        "model recovers from creating an existing file")
+      try require(try await disk.read(path) == "mock edit", "existing file edited after tool error")
+      try await reopened.apply(reopened.preview(reopened.runs[0]))
       provider.model = "resume"
       chat.data.draft = "Edit once"
       _ = reopened.enqueue(chat, provider: provider)

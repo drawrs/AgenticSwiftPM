@@ -6,6 +6,12 @@ nonisolated struct Issue: LocalizedError {
   init(_ message: String) { errorDescription = message }
 }
 
+// A mistake the model can correct. It goes back as the tool result instead of stopping the task.
+nonisolated struct ToolError: LocalizedError {
+  let errorDescription: String?
+  init(_ message: String) { errorDescription = message }
+}
+
 nonisolated struct Change: Codable, Identifiable {
   let id: UUID
   let run: UUID

@@ -238,7 +238,11 @@ extension Workspace {
           let name = fn["name"] as? String, let raw = fn["arguments"] as? String,
           let args = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: String]
         else { throw Issue("Malformed tool request.") }
-        let output = try await tool(name, args, task.id)
+        let output: String
+        do { output = try await tool(name, args, task.id) } catch let error as ToolError {
+          note(error.localizedDescription)
+          output = "Error: " + error.localizedDescription
+        }
         messages.append([
           "role": "tool", "tool_call_id": id, "content": String(output.prefix(60000)),
         ])
