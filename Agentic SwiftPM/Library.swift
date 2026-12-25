@@ -45,6 +45,8 @@ struct RecentProject: Identifiable, Codable {
   let storage: URL
   private var index: URL { storage.appendingPathComponent("Projects.json") }
   var issue: String?
+  /// Connects each opened project to the system's background support.
+  var prepare: (Workspace) -> Void = { _ in }
   init(storage: URL = .applicationSupportDirectory) {
     self.storage = storage
     if FileManager.default.fileExists(atPath: index.path) {
@@ -95,10 +97,11 @@ struct RecentProject: Identifiable, Codable {
       child: grant.url.standardizedFileURL == url ? nil : url.lastPathComponent)
     let next = [record] + recent.filter { $0.id != id }
     try fm.createDirectory(at: storage, withIntermediateDirectories: true)
-    try JSONEncoder().encode(next).write(to: index, options: [.atomic, .completeFileProtection])
+    try JSONEncoder().encode(next).write(to: index, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     recent = next
     item.foreground = !active.isEmpty
     opened.append(item)
+    prepare(item)
     return item
   }
   func close(_ space: Workspace) async throws {
@@ -120,6 +123,7 @@ struct RecentProject: Identifiable, Codable {
     for space in opened {
       space.foreground = false
       if active.isEmpty {
+        space.departures += 1
         space.persist()
         Task {
           for doc in space.tabs where doc.dirty && !doc.conflict {

@@ -8,6 +8,7 @@ from pathlib import Path
 
 class Mock(BaseHTTPRequestHandler):
     timed_out = set()
+    dropped = set()
 
     def stream(self, model):
         self.send_response(200)
@@ -54,6 +55,12 @@ class Mock(BaseHTTPRequestHandler):
         if data["model"] == "blind":
             self.send_error(400)
             return
+        if data["model"] == "drop-once":
+            session = self.headers["x-opencode-session"]
+            if session not in self.dropped:
+                self.dropped.add(session)
+                time.sleep(0.5)
+                return  # Closes the connection without answering.
         last = data["messages"][-1]
         msg = {"role": "assistant", "content": None}
 
@@ -76,7 +83,7 @@ class Mock(BaseHTTPRequestHandler):
                 assert all(isinstance(m["content"], str) for m in data["messages"])
                 marked = any("(a picture was attached)" in m["content"] for m in data["messages"])
                 msg["content"] = "text only, marked %s" % marked
-        elif data["model"] == "echo":
+        elif data["model"] in ("echo", "drop-once"):
             msg["content"] = last["content"]
         elif data["model"] == "overwrite" and last["role"] == "user":
             tool("create_file", path="ContentView.swift", text="rewrite")

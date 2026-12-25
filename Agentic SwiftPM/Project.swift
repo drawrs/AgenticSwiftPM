@@ -194,7 +194,7 @@ actor Project {
   private func persist(_ next: [Change]) throws {
     try fm.createDirectory(
       at: journal.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try JSONEncoder().encode(next).write(to: journal, options: [.atomic, .completeFileProtection])
+    try JSONEncoder().encode(next).write(to: journal, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     history = next
   }
   func changes() -> [Change] { history }

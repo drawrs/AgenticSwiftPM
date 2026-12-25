@@ -320,6 +320,33 @@ import ImageIO
       while !first.foreground { await Task.yield() }
       await first.job?.value
       try require(first.log.last?.text == "Background", "foreground continues uninterrupted queue")
+      var stops = 0
+      first.onStop = { stops += 1 }
+      library.update(window, active: false)
+      first.background = true
+      localChat.data.draft = "Allowed away"
+      _ = first.enqueue(localChat, provider: provider)
+      await first.job?.value
+      try require(
+        first.log.last?.text == "Allowed away" && stops == 1, "background grant keeps queue running")
+      first.background = false
+      library.update(window, active: true)
+      while !first.foreground { await Task.yield() }
+      let notes = first.log.count
+      provider.model = "drop-once"
+      localChat.data.draft = "Survive leaving"
+      _ = first.enqueue(localChat, provider: provider)
+      try await Task.sleep(for: .milliseconds(100))
+      library.update(window, active: false)
+      try await Task.sleep(for: .seconds(1))
+      try require(first.job != nil && first.paused == nil, "lost connection waits while away")
+      library.update(window, active: true)
+      await first.job?.value
+      try require(
+        first.paused == nil && first.log.last?.text == "Survive leaving"
+          && !first.log.dropFirst(notes).contains { $0.text.hasPrefix("Retry ") },
+        "request repeats on return without using a retry")
+      provider.model = "echo"
       provider.model = "pause-before-write"
       localChat.data.draft = "Resume read"
       _ = first.enqueue(localChat, provider: provider)

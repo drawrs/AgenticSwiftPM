@@ -38,6 +38,14 @@ final class Access {
   var current: Request?
   var needsRecovery = false
   var foreground = true
+  /// The system is letting tasks continue while the app is not in front.
+  var background = false
+  /// Counts the times the app left the front, to tell a lost connection from a real failure.
+  var departures = 0
+  var mayRun: Bool { foreground || background }
+  /// Called when a task starts, and when the queue stops because it finished or needs attention.
+  var onStart: () -> Void = {}
+  var onStop: () -> Void = {}
   var partial = ""
   var activity = ""
   var paused: String? {
@@ -168,6 +176,8 @@ final class Access {
     if selected === doc { selected = tabs.last }
   }
   func tool(_ name: String, _ args: [String: String], _ run: UUID) async throws -> String {
+    // Pick up edits made in another app, such as Swift Playgrounds, while this one was away.
+    if !foreground { await refresh() }
     if let mode = current?.mode, mode != .agent {
       if mode == .review, name == "review_changes" {
         guard let id = runs.first else { return "No agent checkpoints." }

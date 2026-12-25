@@ -158,7 +158,7 @@ extension Workspace {
       try FileManager.default.createDirectory(
         at: archive.deletingLastPathComponent(), withIntermediateDirectories: true)
       try JSONEncoder().encode(snapshot).write(
-        to: archive, options: [.atomic, .completeFileProtection])
+        to: archive, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
       return true
     } catch {
       self.error = "Could not save project history. \(error.localizedDescription)"

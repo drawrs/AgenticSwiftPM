@@ -43,7 +43,9 @@ The plus button can also attach up to four pictures to a message: from Photos, f
 - Each open package has one queue. Other projects run independently. Open **Up Next** to see the provider and task state. Use **Edit** to reorder or cancel waiting items. Stop the running task from any chat in the project.
 - A task keeps its behavior, provider and model when submitted. The built-in provider streams visible text. Custom endpoints return a complete response. The app waits for a complete model turn before executing tools. Requests have a five-minute inactivity timeout and a twenty-minute overall timeout. Each task allows up to 32 model steps.
 - Temporary interruptions get up to two automatic retries. Persistent errors, stops and conflicts pause the affected queue. Review the task and its files before retrying, skipping or discarding work. Retries can incur charges.
-- When all windows become inactive, the app saves progress and pauses queue advancement. Returning to the app allows uninterrupted work to continue. Background execution is not guaranteed. After relaunch, reopen the package and review the recovery prompt. Resuming can issue another provider request.
+- A running task continues after you leave the app, using an iPadOS continued-processing task with its own system progress banner. A notification says when the work is done or needs attention.
+- Background execution is not guaranteed. Where the system refuses it (including Simulator), the app gets only a short grace period. If the system or the banner stops the background work, or the connection drops while you are away, the task waits and continues when you return. A repeated request can incur charges. **Stop** ends a task.
+- If the app is closed, reopen the package and review the recovery prompt. Resuming can issue another provider request.
 
 ## Recovery and privacy
 

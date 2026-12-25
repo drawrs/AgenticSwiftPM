@@ -42,7 +42,9 @@ extension Workspace {
   }
 
   func advance() {
-    guard foreground, !running, paused == nil, current == nil, !waiting.isEmpty else { return }
+    guard mayRun, !running, paused == nil, current == nil, let next = waiting.first else { return }
+    // A locked iPad hides the key. Leave the task waiting until the student is back.
+    if !foreground && !next.provider.custom && next.provider.key().isEmpty { return }
     current = waiting.removeFirst()
     if let previous = owner.data.lastAddress, let task = current,
       previous != task.provider.address, !task.approvedTransfer
@@ -110,7 +112,9 @@ extension Workspace {
       history = await disk.changes()
       job = nil
       if persist() { advance() }
+      if job == nil { onStop() }
     }
+    onStart()
   }
 
   func attachmentContext(_ attachments: [Attachment]) async throws -> String {
@@ -203,7 +207,7 @@ extension Workspace {
     var step = task.step
     while step < 32 {
       try Task.checkCancellation()
-      while !foreground { try await Task.sleep(for: .milliseconds(300)) }
+      while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
       current?.step = step
       current?.readVersions = seen.mapValues { Data(SHA256.hash(data: Data($0.utf8))) }
       current?.turn = try JSONSerialization.data(withJSONObject: messages)
@@ -211,10 +215,9 @@ extension Workspace {
       var attempts = 0
       let answer: JSON
       while true {
+        while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
         try Task.checkCancellation()
-        guard attempts == 0 || foreground else {
-          throw Issue("Interrupted. Confirm to retry the request.")
-        }
+        let departed = departures
         activity = "Waiting for model · step \(step+1)"
         partial = ""
         do {
@@ -222,9 +225,15 @@ extension Workspace {
             self.activity = "Receiving reply · \(max(1,bytes/1024)) KB"
           }
           break
+        } catch where (error is ReplyFailure || error is URLError)
+          && (!mayRun || departures != departed)
+        {
+          // Being suspended drops the connection. That doesn't use up a retry.
+          try Task.checkCancellation()
+          note("Connection lost while you were away. Trying again.")
         } catch let failure as ReplyFailure {
           try Task.checkCancellation()
-          guard attempts < 2, foreground else { throw failure }
+          guard attempts < 2 else { throw failure }
           attempts += 1
           note("Retry \(attempts) of 2 · \(failure.localizedDescription)")
           try await Task.sleep(for: .seconds(attempts))
