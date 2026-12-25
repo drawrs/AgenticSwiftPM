@@ -1,9 +1,10 @@
 import SwiftUI
 
 @main struct MyApp: App {
-    var body: some Scene {
-        WindowGroup {
-            ContentView()
-        }
+  @State private var library = Library()
+  var body: some Scene {
+    WindowGroup {
+      ContentView().environment(library)
     }
+  }
 }

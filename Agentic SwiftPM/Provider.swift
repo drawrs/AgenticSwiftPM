@@ -134,6 +134,7 @@ struct Client {
   let sessionID: String
   var idleTimeout: TimeInterval = 300
   var streamOverride: Bool? = nil
+  var onText: ((String) -> Void)?
   static let session: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = 300
@@ -152,15 +153,20 @@ struct Client {
       ] as JSON,
     ]
   }
-  static let tools = [
+  static let readTools = [
     tool("list_files", "List visible project paths.", []),
     tool("search", "Search project text.", ["query"]),
     tool("read_file", "Read a relative UTF-8 file before editing.", ["path"]),
-    tool(
-      "replace_text", "Replace exactly one unique literal in a previously read file.",
-      ["path", "old", "new"]),
-    tool("create_file", "Create a new text file in an existing directory.", ["path", "text"]),
   ]
+  static let reviewTool = tool(
+    "review_changes", "Show the most recent agent task's file diffs.", [])
+  static let tools =
+    readTools + [
+      tool(
+        "replace_text", "Replace exactly one unique literal in a previously read file.",
+        ["path", "old", "new"]),
+      tool("create_file", "Create a new text file in an existing directory.", ["path", "text"]),
+    ]
   func reply(_ messages: [JSON], tools: [JSON], progress: (Int) -> Void = { _ in }) async throws
     -> JSON
   {
@@ -206,6 +212,7 @@ struct Client {
     }
     if http.mimeType == "text/event-stream" {
       var reply = StreamReply()
+      var lastText = Date.distantPast
       var received = 0
       var lastUpdate = 0
       for try await line in bytes.lines {
@@ -215,6 +222,10 @@ struct Client {
         if payload == "[DONE]" { break }
         if payload.isEmpty { continue }
         try reply.accept(payload)
+        if !reply.content.isEmpty, Date().timeIntervalSince(lastText) > 0.06 {
+          onText?(reply.content)
+          lastText = Date()
+        }
         received += payload.utf8.count
         if lastUpdate == 0 || received - lastUpdate >= 4096 {
           progress(received)

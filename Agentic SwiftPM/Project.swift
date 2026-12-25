@@ -25,13 +25,19 @@ nonisolated struct Hit: Identifiable {
 actor Project {
   nonisolated let root: URL
   private let journal: URL
+  private let originalIdentity: String?
   private let fm = FileManager.default
   private var history = [Change]()
   private let limit = 1_000_000
 
-  init(_ url: URL, storage: URL = .applicationSupportDirectory) {
+  nonisolated static func legacyKey(_ url: URL) -> String {
+    SHA256.hash(data: Data(url.standardizedFileURL.path.utf8)).map { String(format: "%02x", $0) }
+      .joined()
+  }
+  init(_ url: URL, storage: URL = .applicationSupportDirectory, identity: UUID? = nil) {
     root = url.standardizedFileURL
-    let key = SHA256.hash(data: Data(root.path.utf8)).map { String(format: "%02x", $0) }.joined()
+    originalIdentity = RecentProject.fingerprint(url)
+    let key = identity?.uuidString ?? Self.legacyKey(url)
     journal = storage.appendingPathComponent("Checkpoints/\(key).json")
   }
 
@@ -67,7 +73,9 @@ actor Project {
 
   // Validate every component again for each operation, including undo.
   private func checked(_ path: String, folder: Bool = false) throws -> URL {
-    guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+    guard originalIdentity == RecentProject.fingerprint(root),
+      try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false
+    else {
       throw Issue("Project location changed.")
     }
     let parts = path.components(separatedBy: "/")
@@ -116,6 +124,9 @@ actor Project {
   }
 
   func paths() throws -> [String] {
+    guard originalIdentity == RecentProject.fingerprint(root) else {
+      throw Issue("Project location changed. Reopen the original package.")
+    }
     var found = [String]()
     func walk(_ prefix: String, _ dir: URL) throws {
       for name in try fm.contentsOfDirectory(atPath: dir.path) where allowed(name) {

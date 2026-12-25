@@ -6,6 +6,7 @@ import Foundation
     print("PASS", label)
   }
   static func main() async throws {
+    try require(Change.diff("a\nb\nc", "a\nd\nc") == ["  Line 2", "- b", "+ d"], "net line diff")
     let fm = FileManager.default
     let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? fm.removeItem(at: tmp) }
@@ -55,7 +56,7 @@ import Foundation
     space.edit(doc, "hello manual")
     _ = try await space.tool("replace_text", ["path": path, "old": "hello", "new": "world"], run)
     try require(doc.text == "world manual", "retry preserves typing")
-    await space.undo()
+    try await space.apply(space.preview(run))
     try require(doc.text == "hello manual", "undo preserves typing")
     _ = try await space.tool("read_file", ["path": path], run)
     _ = try await space.tool("replace_text", ["path": path, "old": "hello", "new": "world"], run)
@@ -64,11 +65,15 @@ import Foundation
     let reopened = Workspace(root, access: Access(root), storage: tmp)
     try await reopened.load()
     try require(reopened.history.count == 2, "relaunch restores checkpoint")
-    await reopened.undo()
-    try require(reopened.conflicts == [path], "conflict flagged")
+    var resolution = try await reopened.preview(run)
+    try require(
+      resolution.files.first(where: { $0.id == path })?.conflict == true, "conflict flagged")
+    try require(try await disk.read("Settings.swift") == "new", "preview makes no writes")
+    resolution.files[resolution.files.firstIndex(where: { $0.id == path })!].restore = false
+    try await reopened.apply(resolution)
     try require(try await disk.read("Settings.swift") == nil, "unchanged creation undone")
     try require(try await disk.read(path) == "edited externally", "external edits intact")
-    await reopened.keep(path)
+
     try require(reopened.history.isEmpty, "conflict resolved")
     try require(
       try Provider().endpoint().absoluteString
@@ -92,7 +97,9 @@ import Foundation
     let conflict = Workspace(root, access: Access(root), storage: tmp)
     try await conflict.load()
     try require(conflict.conflicts.contains(path), "interruption followed by external edit")
-    await conflict.restore(path)
+    var restore = try await conflict.preview(pending.run)
+    restore.files[0].restore = true
+    try await conflict.apply(restore)
     try require(
       try await recovered.read(path) == "edited externally", "explicit checkpoint restore")
     let cancellation = Task {
@@ -107,25 +114,166 @@ import Foundation
       let test = Client(provider: provider, key: "", sessionID: "test")
       try await test.test()
       print("PASS tool exchange")
-      reopened.send("Change the view", provider: provider)
+      await reopened.refresh()
+      let chat = reopened.chats[0]
+      chat.data.draft = "Change the view"
+      try require(reopened.enqueue(chat, provider: provider), "queue accepts draft")
       await reopened.job?.value
       try require(try await disk.read(path) == "mock edit", "agent edit via mock server")
       try require(reopened.log.last?.text == "Done", "tool result returned")
-      await reopened.undo()
+      try await reopened.apply(reopened.preview(reopened.runs[0]))
       try require(try await disk.read(path) == "edited externally", "agent edit undone")
       provider.model = "resume"
-      reopened.send("Edit once", provider: provider)
+      chat.data.draft = "Edit once"
+      _ = reopened.enqueue(chat, provider: provider)
       await reopened.job?.value
       try require(
-        reopened.canRetry(provider) && reopened.history.count == 1, "504 pauses after edit")
-      let saved = reopened.history.first?.id
-      reopened.retry(provider)
-      await reopened.job?.value
+        reopened.paused == nil && reopened.log.last?.text == "Done", "automatic retry after timeout"
+      )
+      try require(reopened.history.count == 1, "no duplicate writes")
+      let previous = reopened.runs[0]
+      let otherRun = UUID()
+      _ = try await reopened.tool(
+        "create_file", ["path": "Later.swift", "text": "later"], otherRun)
+      try await reopened.apply(reopened.preview(previous))
       try require(
-        reopened.log.last?.text == "Done" && !reopened.canRetry(provider), "resume after timeout")
+        try await disk.read("Later.swift") == "later", "selective undo preserves later task")
+      let stale = try await reopened.preview(otherRun)
+      try write("Later.swift", "manual")
+      do {
+        try await reopened.apply(stale)
+        fatalError("stale preview")
+      } catch {}
+      try require(try await disk.read("Later.swift") == "manual", "stale undo rejected")
+      let originalCount = chat.data.entries.count
+      let fork = reopened.branch(chat, from: chat.data.entries.last!)
       try require(
-        reopened.history.count == 1 && reopened.history.first?.id == saved, "no duplicate writes")
-      await reopened.undo()
+        fork.data.draft == "Edit once" && chat.data.entries.count == originalCount,
+        "branch preserves source")
+      let count = reopened.history.count
+      reopened.deleteChat(chat)
+      try require(reopened.history.count == count, "deletion retains checkpoints")
+      fork.data.draft = "New prompt"
+      try require(
+        !reopened.enqueue(fork, provider: Provider()) && fork.data.draft == "New prompt",
+        "provider switch requires consent and retains draft")
+      try write(path, "v2")
+      let context = try await reopened.attachmentContext([
+        Attachment(path: path), Attachment(path: path, excerpt: "v1", offset: 0, line: 1),
+      ])
+      try require(
+        context.contains("v2") && context.contains("v1"), "live file and frozen selection")
+      for mode in [Behavior.ask, .plan, .review] {
+        provider.model = "readonly"
+        fork.data.mode = mode
+        fork.data.draft = mode.rawValue
+        _ = reopened.enqueue(fork, provider: provider)
+        await reopened.job?.value
+        try require(
+          reopened.paused?.contains("Read-only") == true, "write rejected for " + mode.rawValue)
+        reopened.skip()
+      }
+      try require(try await disk.read(path) == "v2", "read-only leaves files intact")
+      provider.model = "echo"
+      reopened.foreground = false
+      fork.data.draft = "First"
+      _ = reopened.enqueue(fork, provider: provider)
+      let next = reopened.newChat()
+      next.data.draft = "Second"
+      _ = reopened.enqueue(next, provider: provider)
+      reopened.waiting.swapAt(0, 1)
+      reopened.persist()
+      let relaunched = Workspace(root, access: Access(root), storage: tmp)
+      try await relaunched.load()
+      try require(
+        relaunched.needsRecovery && relaunched.job == nil
+          && relaunched.waiting.first?.prompt == "Second", "restored queue waits for approval")
+      relaunched.resumeQueue()
+      while let job = relaunched.job { await job.value }
+      try require(
+        relaunched.chats[0].data.entries.last?.text == "Second"
+          && relaunched.chats[1].data.entries.last?.text == "First",
+        "queue preserves transcript ownership")
+      let library = Library(storage: tmp.appendingPathComponent("library"))
+      let first = try await library.open(root, grant: Access(root))
+      let same = try await library.open(root, grant: Access(tmp))
+      let second = try await library.open(other, grant: Access(other))
+      try require(first === same && first !== second, "one workspace per package")
+      let moved = tmp.appendingPathComponent("Renamed.swiftpm")
+      try await library.close(second)
+      try fm.moveItem(at: other, to: moved)
+      try require(library.match(moved)?.id == second.id, "moved project identified")
+      try fm.createDirectory(at: other, withIntermediateDirectories: true)
+      try "replacement".write(
+        to: other.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+      try require(library.match(other) == nil, "same path does not inherit history")
+      do {
+        try await second.disk.save("Package.swift", from: "replacement", to: "wrong project")
+        fatalError("write into unrelated project")
+      } catch { print("PASS old handle refuses replacement package") }
+      let window = UUID()
+      library.update(window, active: true)
+      while !first.foreground { await Task.yield() }
+      let localChat = first.chats[0]
+      provider.model = "unavailable"
+      localChat.data.draft = "Network test"
+      _ = first.enqueue(localChat, provider: provider)
+      provider.model = "echo"
+      localChat.data.draft = "After retry"
+      _ = first.enqueue(localChat, provider: provider)
+      let concurrent = try await library.open(moved, grant: Access(moved))
+      concurrent.chats[0].data.draft = "Independent"
+      _ = concurrent.enqueue(concurrent.chats[0], provider: provider)
+      await concurrent.job?.value
+      try require(
+        concurrent.log.last?.text == "Independent" && first.current != nil,
+        "independent project runs")
+      await first.job?.value
+      try require(
+        first.paused != nil && first.waiting.count == 1
+          && first.log.filter { $0.text.hasPrefix("Retry ") }.count == 2, "two retries then pause")
+      first.skip()
+      await first.job?.value
+      try require(first.log.last?.text == "After retry", "skip advances queue")
+      localChat.data.draft = "Stop me"
+      _ = first.enqueue(localChat, provider: provider)
+      first.job?.cancel()
+      await first.job?.value
+      try require(first.paused != nil, "manual stop pauses queue")
+      first.skip()
+      library.update(window, active: false)
+      localChat.data.draft = "Background"
+      _ = first.enqueue(localChat, provider: provider)
+      try require(
+        first.job == nil && first.waiting.count == 1, "inactive app suspends queue advancement")
+      library.update(window, active: true)
+      while !first.foreground { await Task.yield() }
+      await first.job?.value
+      try require(first.log.last?.text == "Background", "foreground continues uninterrupted queue")
+      provider.model = "pause-before-write"
+      localChat.data.draft = "Resume read"
+      _ = first.enqueue(localChat, provider: provider)
+      await first.job?.value
+      try require(
+        first.paused != nil && first.current?.readVersions?[path] != nil,
+        "interrupted read versions persisted")
+      try await library.close(first)
+      let recoveredWorkspace = try await library.open(root, grant: Access(root))
+      try require(recoveredWorkspace.needsRecovery, "interrupted task waits on reopen")
+      recoveredWorkspace.resumeQueue()
+      await recoveredWorkspace.job?.value
+      try require(
+        recoveredWorkspace.log.last?.text == "Done" && recoveredWorkspace.history.count == 1,
+        "reopen resumes after read without duplicate edits")
+      provider.model = "text-stream"
+      var streamed = ""
+      let streamClient = Client(
+        provider: provider, key: "", sessionID: "test", streamOverride: true,
+        onText: { streamed = $0 })
+      let response = try await streamClient.reply([], tools: Client.tools)
+      try require(
+        streamed == "Visible" && response["content"] as? String == "Visible reply",
+        "visible content streams without reasoning")
       provider.model = "stream"
       let streaming = Client(
         provider: provider, key: "", sessionID: "test", idleTimeout: 1, streamOverride: true)

@@ -51,7 +51,7 @@ struct Editor: UIViewRepresentable {
     let doc: Document
     let space: Workspace
     var scheme: ColorScheme?
-    let pattern = try! NSRegularExpression(
+    static let pattern = try! NSRegularExpression(
       pattern:
         #"(?s:/\*.*?\*/)|//[^\n]*|"(?:\\.|[^"\\])*"|\b(?:actor|func|var|let|struct|enum|case|class|import|private|public|internal|final|override|extension|protocol|return|some|any|if|else|switch|in|for|guard|while|try|throws|throw|catch|do|async|await|self|true|false|nil|init|static|typealias|where|as|is|mutating|inout|defer)\b|@\w+|\b[A-Z]\w*|\b\d+(?:\.\d+)?\b"#
     )
@@ -76,7 +76,7 @@ struct Editor: UIViewRepresentable {
       storage.setAttributes(attrs, range: all)
       if doc.path.hasSuffix(".swift") {
         let body = storage.string as NSString
-        for match in pattern.matches(in: storage.string, range: all) {
+        for match in Self.pattern.matches(in: storage.string, range: all) {
           let first = body.substring(with: match.range).first!
           let color: UIColor =
             first == "/"

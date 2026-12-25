@@ -129,6 +129,25 @@ private struct ReplyCode: View {
   let code: String
   let language: String?
   @State private var copied = false
+  private var highlighted: AttributedString {
+    let text = code.hasSuffix("\n") ? String(code.dropLast()) : code
+    var result = AttributedString(text)
+    guard language?.lowercased() == "swift", text.utf8.count < 60000 else { return result }
+    for match in Editor.Delegate.pattern.matches(
+      in: text, range: NSRange(text.startIndex..., in: text))
+    {
+      guard let range = Range(match.range, in: text), let span = Range(range, in: result) else {
+        continue
+      }
+      let first = text[range.lowerBound]
+      let color: Color =
+        first == "/"
+        ? .secondary
+        : first == "\"" ? .orange : first.isUppercase ? .teal : first.isNumber ? .blue : .purple
+      result[span].foregroundColor = color
+    }
+    return result
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -145,7 +164,7 @@ private struct ReplyCode: View {
         }
       }.font(.caption)
       ScrollView(.horizontal) {
-        SwiftUI.Text(verbatim: code.hasSuffix("\n") ? String(code.dropLast()) : code)
+        SwiftUI.Text(highlighted)
           .font(.footnote.monospaced()).fixedSize()
       }
     }.padding(10).background(.background, in: .rect(cornerRadius: 10))

@@ -1,32 +1,57 @@
 # Agentic SwiftPM
 
-Open `Agentic SwiftPM.xcodeproj` in Xcode and run the Agentic SwiftPM scheme on iPadOS 27 or later. The target uses the existing project's signing team. An installed copy on a device needs a valid signing identity.
+Open `Agentic SwiftPM.xcodeproj` in Xcode and run the Agentic SwiftPM scheme on iPadOS 27 or later. Installing on a device requires a valid signing identity. Use a disposable package for the first run. The editor and the Agent task behavior write directly to the original project.
 
-## Edit a project
+## Workspace
 
-1. Choose **Open Project** and select an existing Swift Playgrounds app package ending in `.swiftpm`. If Files does not offer the package, choose **Open Folder** and select its immediate parent. Choose one project if several are present. The app edits the original.
-2. Use the sidebar to open files or search. Text autosaves after a brief pause. Use Command-S to save immediately. The editor accepts UTF-8 text up to 1 MB per file.
-3. Tap the provider row on the welcome screen or the gear in the workspace. Enter your OpenCode Go key, or choose **Custom** and supply a Chat Completions base URL, model ID and key. Use HTTPS for remote providers. The app appends `/chat/completions` to the base URL. **Test tool calling** uses two provider requests and no project data. Charges may apply.
-4. Send a task in **Agent**. The model can list, search and read files, replace unique text and create files in existing directories. It applies changes automatically. The stop button cancels remaining work. A task has a limit of 32 model requests.
-5. Use **Undo last task** to reverse agent edits. If a file has changed since the agent saved it, review it before choosing **Keep Current Version** or **Restore Checkpoint**. The latter discards later changes to that file.
-6. Open the same package in Swift Playgrounds to build and run. Return to the editor to refresh, or use the project menu to refresh manually or close the project.
+1. Choose **Open Project** for a Swift Playgrounds app ending in `.swiftpm`, or **Open Folder** for its immediate parent. Use the project menu to open another package or return to the library. Switching projects leaves active tasks running.
+2. Projects open in **Agent** mode. Use the left sidebar for chats, the right panel for changes and files, and **Editor** for manual changes. Drag a divider to resize, double-tap to reset, or use the sidebar buttons to collapse panels. On a narrow screen, buttons open hidden panels on demand. The app remembers preferred widths separately for each mode.
+3. Configure **Settings** with an OpenCode Go key or a custom Chat Completions base URL and model ID. The built-in model is `deepseek-v4.1-flash`. Remote endpoints require HTTPS. The client appends `/chat/completions` to the base URL. **Test tool calling** sends two requests without project data. Provider charges may apply.
+4. Choose a behavior and model in the composer. Workspace mode controls what is visible. Task behavior controls which tools the model may use.
 
-## Slow responses and timeouts
+| Behavior | Use |
+| --- | --- |
+| Ask | Explore project code without making edits. |
+| Plan | Discuss requirements and propose steps. **Implement plan** submits a separate Agent task. |
+| Agent | Create text files in existing folders and replace unique text after reading the file. |
+| Review | Look for defects and missing tests without editing files. |
 
-OpenCode Go streams progress as the model generates a reply. The app waits for a complete response before running tools. Each request allows five minutes of inactivity and twenty minutes overall. Custom endpoints keep the standard JSON response format.
+Use `/ask`, `/plan`, `/agent`, or `/review` followed by a space and a prompt. Type `@` and choose a file or use **Add file**. File references resolve when work starts. **Add selection** in Editor captures the exact selected text, even before saving. The agent flags outdated excerpts. The editor autosaves after a short delay. Use Swift Playgrounds to build and run the edited app.
 
-If a request times out, use **Retry request** in the same open workspace to resend the interrupted model step with its previous tool results. This can incur another provider charge. Completed edits stay in the same undo checkpoint. Starting another task, undoing, clearing chat, or closing the workspace discards the pending retry.
+| Keyboard shortcut | Action |
+| --- | --- |
+| Command-N | New chat |
+| Command-Return | Submit prompt |
+| Command-Shift-I | Choose a file |
+| Command-Option-B / Command-Option-R | Toggle left / right panel |
+| Command-S | Save the current editor document |
+| Command-comma | Settings |
 
-## Data and limits
+## Conversations and tasks
 
-Provider keys live in Keychain. The default model is `opencode-go/deepseek-v4.1-flash`. Prompts and tool results, including project text, go to the selected provider. File exclusions cover hidden paths, common credential filenames, links, and build directories. They cannot detect all secrets inside ordinary source files. Use a trusted endpoint and remove embedded secrets first.
+- Search chat titles and messages. Use the chat menu to rename, pin, archive or delete a conversation. Cancel or finish pending tasks before deleting a chat. Deleting a chat leaves the project and its recovery checkpoints intact.
+- Edit a sent prompt to prepare a draft in a branch. Regenerate submits the prompt in a branch. Both use the same project files. To revert files, use **Task history** separately. A branch retains a copy of earlier messages.
+- Each open package has one queue. Other projects run independently. Open the queue to see the provider and task state. Use **Edit** to reorder or cancel waiting items. Stop the running task from any chat in the project.
+- A task keeps its behavior, provider and model when submitted. The built-in provider streams visible text. Custom endpoints return a complete response. The app waits for a complete model turn before executing tools. Requests have a five-minute inactivity timeout and a twenty-minute overall timeout. Each task allows up to 32 model steps.
+- Temporary interruptions get up to two automatic retries. Persistent errors, stops and conflicts pause the affected queue. Review the task and its files before retrying, skipping or discarding work. Retries can incur charges.
+- When all windows become inactive, the app saves progress and pauses queue advancement. Returning to the app allows uninterrupted work to continue. Background execution is not guaranteed. After relaunch, reopen the package and review the recovery prompt. Resuming can issue another provider request.
 
-Checkpoints store before and after text locally in Application Support, keyed by project path. Moving a project can disconnect its history. Chat is held in memory for the open workspace. Keep independent backups. Undo operates on individual files and can finish partially.
+## Recovery and privacy
+
+Use **Task history** to inspect the files changed by an earlier task. **Review undo** compares files and unsaved drafts with checkpoints. Choose how to resolve conflicts and confirm the complete list. Restoring can discard later edits or delete a file created by the selected task. Writes are coordinated per file. An external edit or I/O failure may interrupt recovery after some files have been restored. Keep independent backups.
+
+The library remembers package access and verifies file identity. If a package moves or access expires, use **Locate Project** or **Locate Folder**. Confirm that you selected the original project before reconnecting its history. Import legacy checkpoints only when the package at the old path is the original. The legacy journal remains available during migration.
+
+The app keeps credentials in Keychain. Project records, chats, drafts, queued prompts, pending requests, and checkpoint contents are stored locally in Application Support. Recent conversation messages, attachments and requested project contents go to the chosen provider. Switching providers requires consent before transferring previous context. Hidden files, common credential names, links and build directories are excluded. Ordinary source files can still contain sensitive text. Only attach material you intend to share. Files must be UTF-8 text up to 1 MB each.
 
 ## Verification
 
-Run `Tests/run.sh` on macOS with Xcode and Python 3. It compiles the core Swift files, creates disposable projects, and tests against a loopback Chat Completions server without real credentials.
+Run `bash Tests/run.sh` on macOS with Xcode and Python 3. The suite compiles the core Swift files, creates disposable packages, and uses a loopback Chat Completions fixture without real credentials.
 
-For a device check, use two disposable projects in the same folder. Repeat with On My iPad and iCloud Drive. Open one directly, change a visible label and run it in Swift Playgrounds. Repeat through the folder picker. Confirm the other project stays untouched. Change a file in Swift Playgrounds after an agent edit and verify undo preserves it. Close and reopen the original package to verify checkpoint recovery.
+For device validation, repeat these checks with two disposable projects in both On My iPad and iCloud Drive.
 
-For a provider check, run **Test tool calling**, then ask the agent to add a settings view in the disposable project. Confirm that the agent creates the view and updates navigation. Run the result in Swift Playgrounds, then verify undo.
+1. Open the same package directly, through its parent, and in another window. Confirm a shared queue. Verify that same-named packages in different locations remain independent.
+2. Switch modes, drag and reset panels, use split view, rotate, and try the keyboard shortcuts. Check the draft, selection, active chat and progress.
+3. Run Plan → Implement plan → Review while the other project works. Verify that the read-only modes do not save or change files. Build the edited project in Swift Playgrounds.
+4. Modify a file outside the app, preview selective undo, cancel, then resolve a conflict. Verify the unrelated changes survive.
+5. Interrupt after a write, reopen, review the paused queue, and resume. Check for duplicate changes. Move the package and confirm the library reconnects or offers manual recovery.

@@ -20,6 +20,10 @@ class Mock(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         emit({"role": "assistant", "reasoning_content": "check"})
+        if model == "text-stream":
+            emit({"content": "Visible"})
+            emit({"content": " reply"}, "stop")
+            return
         for i, chunk in enumerate(['{"path":', '"View.swift",', '"text":"demo"}']):
             time.sleep(0.4)
             call = {"index": 0, "function": {"arguments": chunk}}
@@ -41,6 +45,9 @@ class Mock(BaseHTTPRequestHandler):
         if data["model"] == "idle":
             time.sleep(1.5)
             return
+        if data["model"] == "unavailable":
+            self.send_error(504)
+            return
         if data["model"] == "quota":
             self.send_error(429)
             return
@@ -53,7 +60,12 @@ class Mock(BaseHTTPRequestHandler):
                 "function": {"name": name, "arguments": json.dumps(args)}
             }]
 
-        if last["role"] == "user":
+        if data["model"] == "readonly":
+            assert all(t["function"]["name"] in ("read_file", "search", "list_files", "review_changes") for t in data["tools"])
+            tool("create_file", path="Bad.swift", text="bad")
+        elif data["model"] == "echo":
+            msg["content"] = last["content"]
+        elif last["role"] == "user":
             tool("lookup" if data["tools"][0]["function"]["name"] == "lookup" else "list_files")
         elif last["tool_call_id"] == "lookup":
             msg["content"] = last["content"]
@@ -61,6 +73,12 @@ class Mock(BaseHTTPRequestHandler):
             assert "Secrets.swift" not in last["content"]
             tool("read_file", path="ContentView.swift")
         elif last["tool_call_id"] == "read_file":
+            if data["model"] == "pause-before-write":
+                session = self.headers["x-opencode-session"]
+                if session not in self.timed_out:
+                    self.timed_out.add(session)
+                    self.send_error(429)
+                    return
             tool("replace_text", path="ContentView.swift", old=last["content"], new="mock edit")
         elif last["tool_call_id"] == "replace_text":
             assert last["content"].startswith("Saved")

@@ -31,7 +31,12 @@ struct PackageMark: View {
 }
 
 struct ContentView: View {
+  @Environment(Library.self) var library
+  @State private var window = UUID()
   @State private var space: Workspace?
+  @State private var locating: RecentProject?
+  @State private var confirmURL: URL?
+  @State private var missing: RecentProject?
   @State private var folder = false
   @State private var picking = false
   @State private var candidates = [URL]()
@@ -44,10 +49,15 @@ struct ContentView: View {
       try? JSONDecoder().decode(Provider.self, from: $0)
     }) ?? Provider()
   @Environment(\.scenePhase) var phase
-  var body: some View {
+  var projectRoot: some View {
     Group {
       if let space {
-        Studio(space: space, provider: provider, settings: $settings) { self.space = nil }
+        Studio(space: space, provider: provider, settings: $settings, project: $space) {
+          useFolder in
+          locating = nil
+          folder = useFolder
+          picking = true
+        }
       } else {
         landing
       }
@@ -88,26 +98,59 @@ struct ContentView: View {
     } message: {
       Text(error ?? "")
     }
-    .onChange(of: phase) { _, new in
-      guard let space else { return }
-      Task {
-        if new == .active {
-          await space.refresh()
-        } else {
-          for doc in space.tabs where doc.dirty {
-            do { try await space.save(doc) } catch { space.error = error.localizedDescription }
-          }
-        }
-      }
+    .onChange(of: phase, initial: true) { _, new in library.update(window, active: new == .active) }
+    .onDisappear { library.update(window, active: false) }
+    .onChange(of: library.opened.map(\.id)) { _, ids in
+      if let space, !ids.contains(space.id) { self.space = nil }
     }
     .onOpenURL { url in
-      guard space == nil else {
-        error = "Close your current project first."
-        return
-      }
+      locating = nil
       do { try choose(url) } catch { self.error = error.localizedDescription }
     }
-
+  }
+  var locateDialog: some View {
+    projectRoot.confirmationDialog(
+      "Locate " + (missing?.name ?? "project"),
+      isPresented: Binding(get: { missing != nil }, set: { if !$0 { missing = nil } }),
+      titleVisibility: .visible, presenting: missing
+    ) { record in
+      Button("Locate Project") {
+        locating = record
+        folder = false
+        picking = true
+      }
+      Button("Locate Folder") {
+        locating = record
+        folder = true
+        picking = true
+      }
+    } message: { _ in
+      Text(
+        "Access expired or identity could not be verified. Choose the original project to recover its chats and checkpoints."
+      )
+    }
+  }
+  var confirmation: Binding<Bool> {
+    Binding(get: { self.confirmURL != nil }, set: { if !$0 { self.confirmURL = nil } })
+  }
+  var body: some View {
+    locateDialog.confirmationDialog(
+      "Confirm project identity", isPresented: confirmation, titleVisibility: .visible,
+      presenting: confirmURL
+    ) { url in
+      Button(locating == nil ? "Import previous checkpoints" : "Reconnect history") {
+        if let access { connect(url, access, link: locating, migrate: locating == nil) }
+      }
+      if locating == nil { Button("Start fresh") { if let access { connect(url, access) } } }
+      Button("Cancel", role: .cancel) {
+        access = nil
+        locating = nil
+      }
+    } message: { url in
+      Text(
+        "Only reconnect if this is the original package.\n"
+          + (locating?.path ?? "Previous checkpoints found at this path.") + "\n" + url.path)
+    }
   }
   func choose(_ url: URL) throws {
     let grant = Access(url)
@@ -128,18 +171,38 @@ struct ContentView: View {
     }
   }
   func open(_ url: URL, _ grant: Access) {
+    if locating != nil
+      || (library.match(url) == nil
+        && FileManager.default.fileExists(atPath: library.legacy(url).path))
+    {
+      access = grant
+      confirmURL = url
+    } else {
+      connect(url, grant)
+    }
+  }
+  func connect(_ url: URL, _ grant: Access, link: RecentProject? = nil, migrate: Bool = false) {
     loading = true
     Task {
       defer {
         loading = false
         access = nil
+        locating = nil
       }
-      let project = Workspace(url, access: grant)
-      do {
-        try await project.load()
-        space = project
-      } catch { self.error = error.localizedDescription }
+      do { space = try await library.open(url, grant: grant, link: link, migrate: migrate) } catch {
+        self.error = error.localizedDescription
+      }
     }
+  }
+  func reopen(_ record: RecentProject) {
+    if let existing = library.opened.first(where: { $0.id == record.id }) {
+      space = existing
+      return
+    }
+    do {
+      let (url, grant) = try record.resolve()
+      connect(url, grant, link: record)
+    } catch { missing = record }
   }
   var landing: some View {
     ZStack {
@@ -156,12 +219,14 @@ struct ContentView: View {
             .multilineTextAlignment(.center).padding(.top, 9)
           VStack(spacing: 12) {
             Button {
+              locating = nil
               folder = false
               picking = true
             } label: {
               Label("Open Project", systemImage: "doc.badge.plus").frame(maxWidth: .infinity)
             }.buttonStyle(.borderedProminent)
             Button {
+              locating = nil
               folder = true
               picking = true
             } label: {
@@ -174,6 +239,29 @@ struct ContentView: View {
             Text(
               "Choose a .swiftpm file or its containing folder.\nChanges save directly to your project."
             ).multilineTextAlignment(.center).font(.footnote).foregroundStyle(.secondary)
+          }
+          if !library.recent.isEmpty {
+            Divider().padding(.vertical, 16)
+            Text("Recent projects").font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(library.recent) { record in
+              Button {
+                reopen(record)
+              } label: {
+                HStack {
+                  Image(systemName: "shippingbox").foregroundStyle(Color.ink)
+                  VStack(alignment: .leading) {
+                    Text(record.name).fontWeight(.medium)
+                    Text(record.path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                      .truncationMode(.middle)
+                  }
+                  Spacer()
+                  if library.opened.contains(where: { $0.id == record.id && $0.running }) {
+                    ProgressView()
+                  }
+                  Image(systemName: "chevron.right").font(.caption)
+                }.padding(.vertical, 10).contentShape(Rectangle())
+              }.buttonStyle(.plain).disabled(loading)
+            }
           }
           Divider().padding(.vertical, 23)
           Button {

@@ -1,0 +1,150 @@
+import SwiftUI
+
+enum Behavior: String, Codable, CaseIterable {
+  case ask = "Ask"
+  case plan = "Plan"
+  case agent = "Agent"
+  case review = "Review"
+  var instruction: String {
+    switch self {
+    case .ask: "Explain the project and answer the question. Read only."
+    case .plan:
+      "Investigate requirements. Ask clarifying questions as needed, then propose an ordered implementation plan and verification steps. Read only."
+    case .review:
+      "Review the requested code for bugs, regressions and missing tests. Cite files and lines. Read only."
+    case .agent: "Use tools to implement the requested changes directly."
+    }
+  }
+}
+
+struct Attachment: Codable, Identifiable {
+  var id = UUID()
+  let path: String
+  var excerpt: String?
+  var offset: Int?
+  var line: Int?
+  var label: String { path + (line.map { ":\($0)" } ?? "") }
+}
+
+struct Entry: Identifiable, Codable {
+  var id = UUID()
+  let role: String
+  let text: String
+  var run: UUID?
+  var mode: Behavior?
+  var attachments: [Attachment]?
+}
+
+struct Transcript: Codable {
+  var id = UUID()
+  var title = "New chat"
+  var pinned = false
+  var archived = false
+  var draft = ""
+  var attachments: [Attachment] = []
+  var mode = Behavior.agent
+  var provider: Provider?
+  var lastAddress: String?
+  var entries: [Entry] = []
+  var updated = Date()
+  var finished = false
+}
+
+@Observable final class Conversation: Identifiable {
+  var data: Transcript
+  var id: UUID { data.id }
+  init(_ data: Transcript = Transcript()) { self.data = data }
+}
+
+struct Request: Identifiable, Codable {
+  var id = UUID()
+  let chat: UUID
+  let prompt: String
+  let mode: Behavior
+  let provider: Provider
+  let attachments: [Attachment]
+  var approvedTransfer = false
+  var turn: Data?
+  var readVersions: [String: Data]?
+  var step = 0
+  var started = false
+  var failure: String?
+}
+
+struct Archive: Codable {
+  var version = 1
+  var chats: [Transcript]
+  var waiting: [Request]
+  var active: Request?
+}
+
+extension Workspace {
+  func loadArchive() throws {
+    guard FileManager.default.fileExists(atPath: archive.path) else { return }
+    let snapshot = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: archive))
+    guard snapshot.version == 1, !snapshot.chats.isEmpty else {
+      throw Issue("Unsupported project history.")
+    }
+    chats = snapshot.chats.map { Conversation($0) }
+    waiting = snapshot.waiting
+    current = snapshot.active
+    needsRecovery = current != nil || !waiting.isEmpty
+  }
+
+  @discardableResult func persist() -> Bool {
+    do {
+      let snapshot = Archive(chats: chats.map(\.data), waiting: waiting, active: current)
+      try FileManager.default.createDirectory(
+        at: archive.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try JSONEncoder().encode(snapshot).write(
+        to: archive, options: [.atomic, .completeFileProtection])
+      return true
+    } catch {
+      self.error = "Could not save project history. \(error.localizedDescription)"
+      return false
+    }
+  }
+
+  func newChat(_ data: Transcript = Transcript()) -> Conversation {
+    let chat = Conversation(data)
+    chats.insert(chat, at: 0)
+    persist()
+    return chat
+  }
+  func branch(_ chat: Conversation, from entry: Entry) -> Conversation {
+    var copy = chat.data
+    var prefix = copy.entries.prefix { $0.id != entry.id }
+    if entry.role != "user", let index = prefix.lastIndex(where: { $0.role == "user" }) {
+      prefix = prefix[..<index]
+    }
+    guard prefix.endIndex < copy.entries.count else { return chat }
+    let source = copy.entries[prefix.endIndex]
+    copy.entries = Array(prefix)
+    copy.id = UUID()
+    copy.title = "Branch · " + String(copy.title.prefix(48))
+    copy.draft = source.text
+    copy.mode = source.mode ?? copy.mode
+    copy.attachments = source.attachments ?? []
+    copy.archived = false
+    copy.finished = false
+    copy.updated = Date()
+    return newChat(copy)
+  }
+  func pendingWork(_ chat: Conversation) -> Bool {
+    current?.chat == chat.id || waiting.contains { $0.chat == chat.id }
+  }
+  func deleteChat(_ chat: Conversation) {
+    guard !pendingWork(chat) else { return }
+    chats.removeAll { $0.id == chat.id }
+    if chats.isEmpty { chats.append(Conversation()) }
+    persist()
+  }
+  func label(_ run: UUID) -> String {
+    for chat in chats {
+      if let item = chat.data.entries.first(where: { $0.run == run && $0.role == "user" }) {
+        return String(item.text.prefix(72))
+      }
+    }
+    return "Task " + run.uuidString.prefix(8)
+  }
+}
