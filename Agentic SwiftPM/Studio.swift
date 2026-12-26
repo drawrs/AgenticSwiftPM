@@ -37,6 +37,7 @@ struct Studio: View {
     nonmutating set { selection[space.id] = newValue }
   }
   @State private var queue = false
+  @State private var versions = false
   @State private var reviewID: UUID?
   @State private var undoing = false
   var thread: Conversation {
@@ -66,6 +67,7 @@ struct Studio: View {
           inspector.inspectorColumnWidth(min: 300, ideal: 360, max: 560)
         }
     }
+    .sheet(isPresented: $versions) { VersionsView(space: space).id(space.id) }
     .sheet(isPresented: $queue) {
       QueueView(space: space, provider: provider) { id in
         selected = id
@@ -157,7 +159,11 @@ struct Studio: View {
     }.keyboardShortcut("b", modifiers: [.command, .option])
     Divider()
     Button("Up Next", systemImage: "list.bullet") { queue = true }
+    Button("Versions", systemImage: "clock.badge.checkmark") { versions = true }
     Button("History", systemImage: "clock.arrow.circlepath") { review(nil) }
+    Button("Reopen Project in Swift Playground", systemImage: "arrow.up.forward.app") {
+      play(reopen: true)
+    }.disabled(space.openingProject)
     Button("Refresh Files", systemImage: "arrow.clockwise") { Task { await space.refresh() } }
     Divider()
     Button("Settings", systemImage: "gear") { settings = true }.keyboardShortcut(",")
@@ -167,13 +173,11 @@ struct Studio: View {
   func perform(_ action: @escaping () async throws -> Void) {
     Task { do { try await action() } catch { space.error = error.localizedDescription } }
   }
-  func play(chat: Conversation? = nil, entry: UUID? = nil) {
+  func play(chat: Conversation? = nil, entry: UUID? = nil, reopen: Bool = false) {
     perform {
-      try await space.handOff(chat: chat, entry: entry) { url in
-        guard library.opened.contains(where: { $0 === space }) else { return false }
-        let opened = await UIApplication.shared.open(url)
-        guard library.opened.contains(where: { $0 === space }) else { return false }
-        return opened || OpenIn.show(url)
+      try await space.handOff(chat: chat, entry: entry) { _ in
+        await library.openPlayground(space, reopen: reopen,
+          open: { await UIApplication.shared.open($0) }, showMenu: { OpenIn.show($0) })
       }
     }
   }
@@ -346,7 +350,7 @@ struct Studio: View {
   var conversation: some View {
     ChatPane(
       space: space, chat: thread, provider: provider, settings: $settings, queue: $queue,
-      select: { selected = $0 }, review: { review($0, undo: $1) }, play: play
+      select: { selected = $0 }, review: { review($0, undo: $1) }, play: { play(chat: $0, entry: $1) }
     ).id(thread.id)
   }
   @ViewBuilder var inspector: some View {

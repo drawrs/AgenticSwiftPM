@@ -41,7 +41,7 @@ In other modes, the plus button can attach up to four pictures to a message: fro
 
 ### Build → Run → Fix
 
-Choose **Run** beside the latest completed change in chat. This saves open edits and opens the current project. If an **Open In** menu appears, choose Swift Playgrounds. **Tap Run inside Swift Playgrounds** to try the app. If saving or opening fails, resolve the problem and try Run again.
+Choose **Run** beside the latest completed change in chat. Run saves open edits. The first Run sends the project to Swift Playground. Repeat runs for the same project try to switch back without opening another window. If Swift Playground shows the wrong project or you closed its window, choose **Reopen Project in Swift Playground** from the toolbar menu. If an **Open In** menu appears, choose Swift Playgrounds. **Tap Run inside Swift Playgrounds** to try the app. If saving or opening fails, resolve the problem and try Run again.
 
 Answer **How did it go?** in split view or when you return to that chat. Opening the project or showing a menu never counts as a test result. The toolbar and Command-R still open the project without asking.
 
@@ -61,7 +61,7 @@ Choosing an answer sends nothing and leaves project files alone. If you have a d
 | Command-Option-B / Command-Option-R | Toggle sidebar / side panel |
 | Command-S | Save the current file |
 | Command-F | Find in the current file |
-| Command-R | Save open files and send the project to Swift Playground |
+| Command-R | Save open files and switch to Swift Playground |
 | Command-comma | Settings |
 
 ## Conversations and tasks
@@ -75,6 +75,16 @@ Choosing an answer sends nothing and leaves project files alone. If you have a d
 - A running task continues after you leave the app, using an iPadOS continued-processing task with its own system progress banner. A notification says when the work is done or needs attention.
 - Background execution is not guaranteed. Where the system refuses it (including Simulator), the app gets only a short grace period. If the system or the banner stops the background work, or the connection drops while you are away, the task waits and continues when you return. A repeated request can incur charges. **Stop** ends a task.
 - If the app is closed, reopen the package and review the recovery prompt. Resuming can issue another provider request.
+
+## Versions
+
+Open **Versions** in the workspace toolbar menu in Chat or Code. Review the included files, name the first version and choose **Save First Version**. Later, expand a changed file to see added and removed lines. **Save All Changes** records the current text files together, including manual edits, AI edits and changes made in Swift Playgrounds. Refresh after editing in another window.
+
+Choose **Saved versions** to compare an earlier version with current files, or use **From** and **To** to compare two saved versions. With **Current files** selected as the destination, choose **Preview Restore**, select individual files or **Select All**, and review additions, replacements and deletions before confirming. Cancel leaves the files alone.
+
+A restore saves a safety version before writing and adds a new version afterward. It keeps the earlier timeline and AI History. If interrupted, reopen Versions to check which files match the target. Review the remaining differences before retrying. Recreate any missing parent folders first.
+
+Each project's Git history stays in the app's Application Support folder on this device. It uses a single private branch, leaves existing Git repositories alone and does not sync with iCloud or GitHub. The first version starts when you save it. Versions covers eligible UTF-8 text files up to 1 MB each. Check skipped items and keep separate backups for assets and other excluded files. Saved source can contain sensitive information.
 
 ## Recovery and privacy
 
@@ -90,7 +100,7 @@ Run `bash Tests/run.sh` on macOS with Xcode and Python 3. The suite compiles the
 
 For device validation, repeat these checks with two disposable projects in both On My iPad and iCloud Drive.
 
-1. Create a project from each starter, tap Run, then edit it here. Confirm Swift Playgrounds shows the same files and not a copy.
+1. Create a project from each starter, tap Run, then edit it here. Confirm Swift Playgrounds shows the same files and not a copy. Repeat Run from chat and with Command-R. Check the window count and confirm the latest edit appears. Close the Playground window and test **Reopen Project in Swift Playground**.
 2. Open the same package directly, through its parent, and in another window. Confirm a shared queue. Verify that same-named packages in different locations remain independent.
 3. Switch between Chat and Code, resize panels, use split view, rotate, and try the keyboard shortcuts. Check the draft, selection, active chat and progress.
 4. Run Plan → Build This Plan → Check while the other project works. Verify that the read-only modes do not save or change files. Build the edited project in Swift Playgrounds.

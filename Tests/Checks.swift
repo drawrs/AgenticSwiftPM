@@ -256,6 +256,28 @@ import SwiftUI
   static func runFeedback(_ root: URL, storage: URL) async throws {
     let space = Workspace(root, access: Access(root), storage: storage)
     let chat = space.chats[0]
+    let launchLibrary = Library(storage: storage)
+    let other = Workspace(root.appendingPathComponent("Other.swiftpm"), access: Access(root), storage: storage)
+    launchLibrary.opened = [space, other]
+    var destinations: [URL] = []
+    func launch(_ project: Workspace, reopen: Bool = false, supportsSwitch: Bool = true) async throws {
+      try await project.handOff { _ in
+        await launchLibrary.openPlayground(project, reopen: reopen, open: { url in
+          destinations.append(url)
+          return url.isFileURL || supportsSwitch
+        }, showMenu: { _ in false })
+      }
+    }
+    try await launch(space)
+    try await launch(space)
+    try await launch(space, reopen: true)
+    try await launch(space, supportsSwitch: false)
+    try await launch(other)
+    try await launch(space)
+    let app = URL(string: "x-com-apple-playgrounds://")!
+    let package = space.disk.root
+    try require(destinations == [package, app, package, app, package, other.disk.root, package],
+      "repeat Run switches apps, with document opens for explicit reopen, fallback and project changes")
     let run = UUID()
     let reply = Entry(role: "assistant", text: "Built quiz", run: run)
     chat.data.entries = [reply, Entry(role: "assistant", text: "Explanation", run: UUID())]
@@ -431,6 +453,77 @@ import SwiftUI
     }
   }
 
+  static func versions(in tmp: URL) async throws {
+    let fm = FileManager.default
+    let root = tmp.appendingPathComponent("Versions/Test.swiftpm")
+    try fm.createDirectory(at: root.appendingPathComponent("Lib"), withIntermediateDirectories: true)
+    func write(_ path: String, _ body: String) throws {
+      try Data(body.utf8).write(to: root.appendingPathComponent(path))
+    }
+    try write("Package.swift", "manifest")
+    try write("ContentView.swift", "start")
+    try write("Lib/test.swift", "nested")
+    try write("Secrets.swift", "private")
+    try write("image", "\0binary")
+    let id = UUID()
+    let space = Workspace(root, access: Access(root), storage: tmp, identity: id)
+    try await space.load()
+    let doc = space.selected!
+    space.edit(doc, "manual")
+    let first = try await space.versionReview()
+    try require(first.scan.files.count == 3 && first.scan.excluded == ["Secrets.swift", "image"]
+      && first.scan.files[doc.path] == "manual", "version scan flushes drafts and skips unsafe files")
+    try await space.commitVersion(first, message: "Working")
+    let run = UUID()
+    _ = try await space.tool("read_file", ["path": doc.path], run)
+    _ = try await space.tool("replace_text", ["path": doc.path, "old": "manual", "new": "AI"], run)
+    try write("Extra.swift", "external")
+    try fm.removeItem(at: root.appendingPathComponent("Lib/test.swift"))
+    let second = try await space.versionReview()
+    let baseline = second.history[0]
+    let store = space.disk.versions
+    try require(try store.sources(baseline).differences(from: second.scan.files)
+      == ["ContentView.swift", "Extra.swift", "Lib/test.swift"], "Git snapshot detects edits, additions and deletions")
+    try await space.commitVersion(second, message: "Experiment")
+    let stale = try await space.versionReview()
+    try write("Extra.swift", "later")
+    do {
+      try await space.restore(stale, target: baseline, selected: [doc.path])
+      fatalError("stale restore")
+    } catch {}
+    try require(doc.text == "AI", "stale preview leaves workspace alone")
+    let fresh = try await space.versionReview()
+    try await space.restore(fresh, target: baseline, selected: [doc.path])
+    let restored = try await space.versionReview()
+    try require(restored.history.count == 4 && doc.text == "manual"
+      && restored.scan.files["Extra.swift"] == "later" && space.history.count == 1,
+      "selective restore keeps later edits and AI undo")
+    try require(try store.sources(restored.history[1])[doc.path] == "AI", "safety commit stores previous contents")
+    let record = RestoreRecord(target: baseline.id, safety: restored.history[1].id,
+      paths: [doc.path, "Extra.swift", "Lib/test.swift"])
+    try JSONEncoder().encode(record).write(to: store.root.appendingPathComponent("restore.json"))
+    let reopened = Workspace(root, access: Access(root), storage: tmp, identity: id)
+    try await reopened.load()
+    let interrupted = try await reopened.versionReview()
+    try require(interrupted.interruption?.contains("Still different: Extra.swift, Lib/test.swift") == true,
+      "interrupted restore identifies remaining files after relaunch")
+    try await reopened.restore(interrupted, target: baseline, selected: ["Extra.swift", "Lib/test.swift"])
+    let complete = try await reopened.versionReview()
+    try require(complete.interruption == nil && complete.scan.files == first.scan.files,
+      "restore recreates and removes files and clears recovery record")
+    try write("ContentView.swift", "\0unsupported")
+    do {
+      _ = try await reopened.versionReview()
+      fatalError("unsupported file read as deletion")
+    } catch {}
+    let check = Process()
+    check.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    check.arguments = ["--git-dir=" + store.root.path, "fsck", "--strict"]
+    try check.run()
+    check.waitUntilExit()
+    try require(check.terminationStatus == 0, "desktop Git validates local commits")
+  }
+
   static func main() async throws {
     try require(Change.diff("a\nb\nc", "a\nd\nc") == ["  Line 2", "- b", "+ d"], "net line diff")
     let fm = FileManager.default
@@ -451,6 +544,7 @@ import SwiftUI
     func write(_ path: String, _ value: String) throws {
       try value.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
     }
+    try await versions(in: tmp.appendingPathComponent("VersionChecks"))
     try await runFeedback(root, storage: tmp.appendingPathComponent("Feedback"))
     try await screenshotTest()
     try write("ContentView.swift", "hello")

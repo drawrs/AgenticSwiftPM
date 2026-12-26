@@ -89,6 +89,28 @@ struct RecentProject: Identifiable, Codable {
       } catch { issue = "Unable to read project library. \(error.localizedDescription)" }
     }
   }
+  // Only the last project sent in this session is a candidate for switching back.
+  @ObservationIgnored private weak var lastPlayground: Workspace?
+
+  func openPlayground(_ space: Workspace, reopen: Bool = false,
+                      open: (URL) async -> Bool, showMenu: (URL) -> Bool) async -> Bool {
+    func stillOpen() -> Bool { opened.contains { $0 === space } }
+    guard stillOpen() else { return false }
+    if !reopen, lastPlayground === space, let app = URL(string: "x-com-apple-playgrounds://") {
+      // Sending the document again can create another window on iPad.
+      if await open(app) { return stillOpen() }
+      guard stillOpen() else { return false }
+    }
+    lastPlayground = nil
+    let url = space.disk.root
+    let sent = await open(url)
+    guard stillOpen() else { return false }
+    // Presenting Open In doesn't tell us which app was chosen or if it was cancelled.
+    guard sent else { return showMenu(url) }
+    lastPlayground = space
+    return true
+  }
+
   func legacy(_ url: URL) -> URL {
     storage.appendingPathComponent("Checkpoints/" + Project.legacyKey(url) + ".json")
   }

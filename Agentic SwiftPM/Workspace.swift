@@ -96,6 +96,9 @@ final class Access {
   func load() async throws {
     history = try await disk.load()
     try loadArchive()
+    if await disk.hasInterruptedRestore {
+      error = "A restore was interrupted. Open Versions to review completed and remaining files."
+    }
     files = try await disk.paths()
     if history.contains(where: \.pending) {
       conflicts = Set(history.filter(\.pending).map(\.path))
@@ -247,7 +250,9 @@ final class Access {
     busy.insert(path)
     defer { busy.remove(path) }
     let current: String?
-    do { current = try await disk.read(path) } catch let issue as Issue {
+    do { current = try await disk.read(path) } catch let issue as UnsupportedSource {
+      throw ToolError("\(path): \(issue.localizedDescription)")
+    } catch let issue as Issue {
       throw ToolError("\(path): \(issue.localizedDescription)")
     }
     if let doc = tabs.first(where: { $0.path == path }), doc.dirty || doc.saved != current {

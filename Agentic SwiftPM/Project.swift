@@ -28,8 +28,13 @@ nonisolated struct Hit: Identifiable {
   var id: String { "\(path):\(line)" }
 }
 
+nonisolated struct UnsupportedSource: LocalizedError {
+  var errorDescription: String? { "Only UTF-8 text up to 1 MB is supported." }
+}
+
 actor Project {
   nonisolated let root: URL
+  let versions: VersionStore
   private let journal: URL
   private var folderID: String?
   private var appID: String?
@@ -46,6 +51,7 @@ actor Project {
     folderID = RecentProject.fingerprint(url)
     appID = RecentProject.appID(url)
     let key = identity?.uuidString ?? Self.legacyKey(url)
+    versions = VersionStore(root: storage.appendingPathComponent("Versions/\(key).git"))
     journal = storage.appendingPathComponent("Checkpoints/\(key).json")
   }
 
@@ -181,7 +187,7 @@ actor Project {
     defer { try? file.close() }
     let data = try file.read(upToCount: limit + 1) ?? Data()
     guard data.count <= limit, !data.contains(0), let body = String(data: data, encoding: .utf8)
-    else { throw Issue("Only UTF-8 text up to 1 MB is supported.") }
+    else { throw UnsupportedSource() }
     return body
   }
 
@@ -237,7 +243,7 @@ actor Project {
           try self.persist(self.history.filter { $0.id != undo })
           return
         }
-        guard force || actual == old else {
+        guard force || actual.map({ Data($0.utf8) }) == old.map({ Data($0.utf8) }) else {
           throw Issue("\(path) changed elsewhere. Kept the current version.")
         }
         if let run, let new {
@@ -268,5 +274,36 @@ actor Project {
 
   func keep(_ path: String, run: UUID) throws {
     try persist(history.filter { $0.run != run || $0.path != path })
+  }
+}
+
+extension Project {
+  // Unlike the editor's best-effort file list, an incomplete scan must never
+  // turn a read error into a deletion in a commit.
+  func scanSources() throws -> SourceScan {
+    try confirmLocation()
+    _ = try checked("Package.swift")
+    var scan = SourceScan()
+    func walk(_ dir: URL, _ prefix: String) throws {
+      for name in try fm.contentsOfDirectory(atPath: dir.path) {
+        try Task.checkCancellation()
+        let path = prefix + name
+        guard allowed(name) else { scan.excluded.insert(path); continue }
+        let attrs = try fm.attributesOfItem(atPath: dir.appendingPathComponent(name).path)
+        switch attrs[.type] as? FileAttributeType {
+        case .typeDirectory:
+          try walk(checked(path, folder: true), path + "/")
+        case .typeRegular where (attrs[.referenceCount] as? NSNumber)?.intValue == 1:
+          do {
+            guard let body = try read(path) else { throw Issue("Files changed. Refresh Versions.") }
+            scan.files[path] = body
+          } catch is UnsupportedSource { scan.excluded.insert(path) }
+        default: scan.excluded.insert(path)
+        }
+      }
+    }
+    try walk(root, "")
+    guard scan.files["Package.swift"] != nil else { throw Issue("Cannot read Package.swift.") }
+    return scan
   }
 }

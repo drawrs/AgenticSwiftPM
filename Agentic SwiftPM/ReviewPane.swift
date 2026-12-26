@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct DiffText: View {
+struct DiffText: View {
   let before: String?
   let after: String?
   @State private var lines: [String] = []
