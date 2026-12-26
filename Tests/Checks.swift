@@ -124,6 +124,11 @@ import ImageIO
       try "manifest".write(
         to: url.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
     }
+    // run.sh runs this part at the same time as the rest.
+    if CommandLine.arguments.dropFirst(2).first == "chatgpt" {
+      try await signIn()
+      return try await plan(root, storage: tmp.appendingPathComponent("Plan"))
+    }
     func write(_ path: String, _ value: String) throws {
       try value.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
     }

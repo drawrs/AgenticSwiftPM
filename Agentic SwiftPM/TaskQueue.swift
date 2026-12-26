@@ -44,7 +44,7 @@ extension Workspace {
   func advance() {
     guard mayRun, !running, paused == nil, current == nil, let next = waiting.first else { return }
     // A locked iPad hides the key. Leave the task waiting until the student is back.
-    if !foreground && next.provider.needsKey && next.provider.key().isEmpty { return }
+    if !foreground && next.provider.disconnected { return }
     current = waiting.removeFirst()
     if let previous = owner.data.lastAddress, let task = current,
       previous != task.provider.address, !task.approvedTransfer, !task.provider.staysOnDevice

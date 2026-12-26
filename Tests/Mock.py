@@ -37,8 +37,80 @@ class Mock(BaseHTTPRequestHandler):
         emit({}, "tool_calls")
         self.wfile.write(b"data: [DONE]\n\n")
 
+    def plan(self, data):
+        """OpenAI's Responses API as a ChatGPT plan sees it."""
+        model = data["model"]
+        assert data["store"] is False and data["stream"] is True
+        assert "tools" not in data and "messages" not in data
+        if model == "plan-renew" and self.headers["Authorization"] != "Bearer access-1":
+            return self.fail(401, {"detail": "expired"})
+        if model == "plan-blocked":
+            return self.fail(403, {"error": {"code": "subscription_sharing_user_not_eligible"}})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def emit(kind, **fields):
+            packet = json.dumps({"type": kind, **fields})
+            self.wfile.write(("event: %s\ndata: %s\n\n" % (kind, packet)).encode())
+            self.wfile.flush()
+
+        def finish(*items):
+            for item in items:
+                emit("response.output_item.done", item=item)
+            emit("response.completed", response={"output": list(items)})
+
+        def say(text):
+            for part in (text[:4], text[4:]):
+                emit("response.output_text.delta", delta=part)
+                time.sleep(0.08)
+            finish({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]})
+
+        thought = {"type": "reasoning", "id": "rs_1", "encrypted_content": "sealed", "summary": []}
+
+        def call(name, **args):
+            finish(thought, {"type": "function_call", "call_id": name, "name": name, "arguments": json.dumps(args)})
+
+        items = data["input"]
+        last = items[-1]
+        if model == "plan-limit":
+            emit("response.output_text.delta", delta="Some")
+            return emit("response.failed", response={"error": {"code": "subscription_sharing_usage_limit_exceeded"}})
+        if model == "plan-cut":
+            item = {"type": "function_call", "call_id": "x", "name": "create_file", "arguments": "{}"}
+            return emit("response.output_item.done", item=item)
+        if model == "plan-picture":
+            parts = last["content"]
+            assert parts[0]["type"] == "input_text" and parts[1]["type"] == "input_image"
+            assert parts[1]["image_url"].startswith("data:image/jpeg;base64,/9j/")
+            return say("saw it")
+        tools = items[0]
+        assert tools["type"] == "additional_tools" and tools["role"] == "developer"
+        assert all(t["type"] == "function" and t["name"] and t["parameters"] for t in tools["tools"])
+        if last.get("type") != "function_call_output":
+            if tools["tools"][0]["name"] == "lookup":
+                return call("lookup")
+            assert model != "plan" or "Swift Playgrounds" in data["instructions"]
+            return call("read_file", path="ContentView.swift")
+        # Reasoning must come back unchanged, just before the call it led to.
+        assert items[-3] == thought and items[-2]["call_id"] == last["call_id"]
+        if last["call_id"] == "lookup":
+            return say("The code is " + last["output"])
+        if last["call_id"] == "read_file":
+            return call("replace_text", path="ContentView.swift", old=last["output"], new="plan edit")
+        assert last["output"].startswith("Saved")
+        say("Plan done")
+
+    def fail(self, status, body):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/responses":
+            return self.plan(data)
         assert self.path == "/v1/chat/completions"
         assert "forbidden" not in json.dumps(data)
         if data.get("stream"):

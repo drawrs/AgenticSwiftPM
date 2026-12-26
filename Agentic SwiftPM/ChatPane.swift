@@ -55,11 +55,11 @@ struct ChatPane: View {
         }.padding(.horizontal, 14).padding(.bottom, 10).frame(maxWidth: 800)
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .alert("Add your AI key to send this", isPresented: $needsKey) {
-        Button("Add Key") { settings = true }
+      .alert("Connect an AI service to send this", isPresented: $needsKey) {
+        Button("Open Settings") { settings = true }
         Button("Not Now", role: .cancel) {}
       } message: {
-        Text("Your message is saved here. You can keep editing code without a key.")
+        Text("Your message is saved here. Add a key or sign in to ChatGPT to send it. You can keep editing code without either.")
       }
       .task(id: chat.data.draft) {
         do {
@@ -320,7 +320,7 @@ struct ChatPane: View {
   }
   func submit(_ target: Conversation) {
     let value = target.data.provider ?? provider
-    if value.needsKey && value.key().isEmpty {
+    if value.disconnected {
       needsKey = true
       return
     }

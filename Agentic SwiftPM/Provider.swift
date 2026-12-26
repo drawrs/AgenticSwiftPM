@@ -15,11 +15,20 @@ nonisolated struct Provider: Codable, Equatable {
   static let flash = "deepseek-v4.1-flash"
   /// Optional so that settings saved by earlier versions still load.
   var apple: AppleMode?
-  var name: String { apple?.title ?? (custom ? model : Self.flash) }
+  /// The model to use with the student's own ChatGPT account, or empty before one is chosen.
+  var chatgpt: String?
+  var name: String { apple?.title ?? chatgpt ?? (custom ? model : Self.flash) }
   var address: String {
-    apple?.address ?? (custom ? base : "https://opencode.ai/inference/go/openai/v1")
+    if chatgpt != nil { return "ChatGPT" }
+    return apple?.address ?? (custom ? base : "https://opencode.ai/inference/go/openai/v1")
   }
-  var needsKey: Bool { apple == nil && !custom }
+  /// Uses a key that someone pasted in Settings.
+  var takesKey: Bool { apple == nil && chatgpt == nil }
+  var needsKey: Bool { takesKey && !custom }
+  /// Nothing can be sent until a key is added or an account is connected.
+  @MainActor var disconnected: Bool {
+    chatgpt != nil ? !ChatGPT.shared.signedIn : needsKey && key().isEmpty
+  }
   /// Nothing leaves the iPad, so no consent is needed to send a chat here.
   var staysOnDevice: Bool { apple == .device }
   var query: [String: Any] {
@@ -29,7 +38,7 @@ nonisolated struct Provider: Codable, Equatable {
     ]
   }
   func key() -> String {
-    guard apple == nil else { return "" }
+    guard takesKey else { return "" }
     var q = query
     q[kSecReturnData as String] = true
     var item: CFTypeRef?
@@ -77,17 +86,27 @@ nonisolated final class NoRedirect: NSObject, URLSessionTaskDelegate {
 
 typealias JSON = [String: Any]
 enum ReplyFailure: LocalizedError {
-  case timeout, interrupted
+  case timeout, interrupted, busy
   var errorDescription: String? {
     switch self {
     case .timeout: return "The AI took too long to answer. Check your connection and try again."
     case .interrupted: return "The connection dropped before the answer finished. Try again."
+    case .busy: return "The AI service is busy right now. Try again in a few minutes."
     }
   }
 }
 
+protocol ReplyStream {
+  /// The visible text so far.
+  var content: String { get }
+  /// The provider has said that nothing more follows.
+  var done: Bool { get }
+  mutating func accept(_ payload: String) throws
+  func message() throws -> JSON
+}
+
 // Buffer tool arguments until the provider confirms the entire turn is complete.
-private struct StreamReply {
+private struct StreamReply: ReplyStream {
   struct Call {
     var id = ""
     var name = ""
@@ -97,6 +116,7 @@ private struct StreamReply {
   var reasoning = ""
   var calls = [Int: Call]()
   var finish: String?
+  let done = false
 
   mutating func accept(_ payload: String) throws {
     guard let event = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? JSON,
@@ -199,6 +219,9 @@ struct Client {
   private func requestReply(_ messages: [JSON], tools: [JSON], progress: (Int) -> Void) async throws
     -> JSON
   {
+    if provider.chatgpt != nil {
+      return try await planReply(messages, tools: tools, progress: progress)
+    }
     guard !provider.needsKey || !key.isEmpty else {
       throw Issue("Add your AI key in Settings to start chatting.")
     }
@@ -217,9 +240,7 @@ struct Client {
     let (bytes, response) = try await Self.session.bytes(for: request)
     defer { bytes.task.cancel() }
     guard let http = response as? HTTPURLResponse else { throw Issue("No HTTP response.") }
-    let pictured = messages.contains {
-      ($0["content"] as? [JSON])?.contains { $0["type"] as? String == "image_url" } == true
-    }
+    let pictured = Self.pictured(messages)
     switch http.statusCode {
     case 200..<300: break
     case 400 where pictured, 415 where pictured, 422 where pictured:
@@ -233,29 +254,7 @@ struct Client {
       throw Issue("The AI service had a problem (error \(http.statusCode)). Try again. If it keeps happening, check the Advanced settings.")
     }
     if http.mimeType == "text/event-stream" {
-      var reply = StreamReply()
-      var lastText = Date.distantPast
-      var received = 0
-      var lastUpdate = 0
-      for try await line in bytes.lines {
-        try Task.checkCancellation()
-        guard line.hasPrefix("data:") else { continue }
-        let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-        if payload == "[DONE]" { break }
-        if payload.isEmpty { continue }
-        try reply.accept(payload)
-        if !reply.content.isEmpty, Date().timeIntervalSince(lastText) > 0.06 {
-          onText?(reply.content)
-          lastText = Date()
-        }
-        received += payload.utf8.count
-        if lastUpdate == 0 || received - lastUpdate >= 4096 {
-          progress(received)
-          lastUpdate = received
-        }
-      }
-      try Task.checkCancellation()
-      return try reply.message()
+      return try await read(bytes, into: StreamReply(), progress: progress)
     }
     var data = Data()
     for try await line in bytes.lines { data.append(contentsOf: line.utf8) }
@@ -267,6 +266,41 @@ struct Client {
     return message.filter {
       ["role", "content", "tool_calls", "reasoning_content"].contains($0.key)
     }
+  }
+
+  static func pictured(_ messages: [JSON]) -> Bool {
+    messages.contains {
+      ($0["content"] as? [JSON])?.contains { $0["type"] as? String == "image_url" } == true
+    }
+  }
+
+  func read(
+    _ bytes: URLSession.AsyncBytes, into start: some ReplyStream, progress: (Int) -> Void
+  ) async throws -> JSON {
+    var reply = start
+    var lastText = Date.distantPast
+    var received = 0
+    var lastUpdate = 0
+    for try await line in bytes.lines {
+      try Task.checkCancellation()
+      guard line.hasPrefix("data:") else { continue }
+      let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+      if payload == "[DONE]" { break }
+      if payload.isEmpty { continue }
+      try reply.accept(payload)
+      if !reply.content.isEmpty, Date().timeIntervalSince(lastText) > 0.06 {
+        onText?(reply.content)
+        lastText = Date()
+      }
+      received += payload.utf8.count
+      if lastUpdate == 0 || received - lastUpdate >= 4096 {
+        progress(received)
+        lastUpdate = received
+      }
+      if reply.done { break }
+    }
+    try Task.checkCancellation()
+    return try reply.message()
   }
 
   func test() async throws {

@@ -280,14 +280,14 @@ struct WelcomeView: View {
           "Your messages and code go to an online AI service. Leave out your full name, address, school and passwords. AI can be wrong, so check what it says."
         )
         point(
-          "key", "Add a key",
-          "The AI needs a key from your teacher or your own account. You can make and edit projects without one."
+          "key", "Connect an AI service",
+          "Add a key from your teacher, sign in to ChatGPT, or use Apple's AI. You can make and edit projects without one."
         )
       }.padding(.horizontal, 32).frame(maxWidth: 560).frame(maxWidth: .infinity)
     }
     .safeAreaBar(edge: .bottom) {
       VStack(spacing: 10) {
-        Button { done(true) } label: { Text("Add My Key").frame(maxWidth: .infinity) }
+        Button { done(true) } label: { Text("Choose an AI Service").frame(maxWidth: .infinity) }
           .buttonStyle(.glassProminent)
         Button { done(false) } label: { Text("Do This Later").frame(maxWidth: .infinity) }
           .buttonStyle(.glass)
@@ -363,13 +363,18 @@ struct SettingsView: View {
   @State private var result = ""
   @State private var works = false
   @State private var testing = false
+  @State private var signingIn = false
   @State private var advanced: Bool
-  private enum Service: Hashable { case go, apple, custom }
+  private enum Service: Hashable { case go, chatgpt, apple, custom }
   private var service: Binding<Service> {
     Binding(
-      get: { provider.apple != nil ? .apple : provider.custom ? .custom : .go },
+      get: {
+        provider.apple != nil
+          ? .apple : provider.chatgpt != nil ? .chatgpt : provider.custom ? .custom : .go
+      },
       set: {
         provider.apple = $0 == .apple ? .device : nil
+        provider.chatgpt = $0 == .chatgpt ? provider.chatgpt ?? "" : nil
         provider.custom = $0 == .custom
         result = ""
       })
@@ -385,7 +390,8 @@ struct SettingsView: View {
       Form {
         Section {
           Picker("AI service", selection: service) {
-            Text("OpenCode Go").tag(Service.go)
+            Text("OpenCode").tag(Service.go)
+            Text("ChatGPT").tag(Service.chatgpt)
             Text("Apple").tag(Service.apple)
             Text("Custom").tag(Service.custom)
           }.pickerStyle(.segmented)
@@ -414,6 +420,9 @@ struct SettingsView: View {
                 : "Apple's larger model, run on Private Cloud Compute. Needs the internet and has a daily limit."
             )
           }
+        } else if let model = provider.chatgpt {
+          ChatGPTSection(
+            model: Binding(get: { model }, set: { provider.chatgpt = $0 }), busy: $signingIn)
         } else {
           Section {
             HStack {
@@ -434,18 +443,20 @@ struct SettingsView: View {
         }
         Section {
           Button(testing ? "Checking…" : "Check Connection") { check() }
-            .disabled(testing || (provider.needsKey && key.isEmpty))
+            .disabled(testing || (provider.needsKey && key.isEmpty) || !chosen)
           if !result.isEmpty {
             Label(result, systemImage: works ? "checkmark.circle.fill" : "exclamationmark.triangle")
               .foregroundStyle(works ? .green : .orange)
           }
         } footer: {
           Text(
-            provider.apple == nil
+            provider.chatgpt != nil
+              ? "Sends two tiny test messages without your project. This uses a little of your plan's limit."
+              : provider.apple == nil
               ? "Sends two tiny test messages without your project. This may use a little credit."
               : "Asks the model a tiny test question without your project.")
         }
-        if provider.apple == nil {
+        if provider.takesKey {
           Section {
             DisclosureGroup("Advanced", isExpanded: $advanced) {
               if provider.custom {
@@ -457,7 +468,7 @@ struct SettingsView: View {
             }
           }
         }
-      }.textInputAutocapitalization(.never).autocorrectionDisabled().disabled(testing)
+      }.textInputAutocapitalization(.never).autocorrectionDisabled().disabled(testing || signingIn)
         .onChange(of: provider.address, initial: true) { _, _ in
           key = provider.key()
           result = ""
@@ -470,7 +481,7 @@ struct SettingsView: View {
           ToolbarItem(placement: .confirmationAction) {
             Button("Save") {
               do {
-                if provider.apple == nil {
+                if provider.takesKey {
                   _ = try provider.endpoint()
                   try provider.store(key)
                 }
@@ -480,10 +491,14 @@ struct SettingsView: View {
                 works = false
                 result = error.localizedDescription
               }
-            }.disabled(testing)
+            }.disabled(testing || signingIn || !chosen)
           }
         }
     }
+  }
+  /// ChatGPT needs an account and a model before it can be used.
+  private var chosen: Bool {
+    provider.chatgpt.map { ChatGPT.shared.signedIn && !$0.isEmpty } ?? true
   }
   func check() {
     testing = true
