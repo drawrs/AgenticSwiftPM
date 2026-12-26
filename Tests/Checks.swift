@@ -2,6 +2,7 @@ import CoreText
 import Foundation
 import FoundationModels
 import ImageIO
+import SwiftUI
 
 @main struct Checks {
   static func require(_ condition: Bool, _ label: String) throws {
@@ -339,6 +340,97 @@ import ImageIO
     try require(chat.pendingRun == nil, "closing project clears card")
   }
 
+  static func questions(_ root: URL, storage: URL, provider: Provider) async throws {
+    let item = #"{"id":"x","prompt":"Pick","options":[{"id":"a","label":"A"}],"recommended":"a"}"#
+    let single = #"{"type":"questions","questions":[\#(item)]}"#
+    guard case .questions(let one) = PlanReply.parse(single), one.count == 1 else {
+      throw Issue("Single question not recognized")
+    }
+    for invalid in [
+      "Just text?", String(single.dropLast()), #"{"type":"plan","markdown":" "}"#,
+      single.replacingOccurrences(of: item, with: item + "," + item),
+      single.replacingOccurrences(of: #""recommended":"a""#, with: #""recommended":"b""#),
+      single.replacingOccurrences(of: #""prompt":"Pick""#, with: #""prompt":" ""#),
+    ] {
+      try require(PlanReply.parse(invalid) == nil, "reject invalid Plan reply")
+    }
+    var service = provider
+    service.model = "questions"
+    let space = Workspace(root, access: Access(root), storage: storage)
+    try await space.load()
+    let chat = space.chats[0]
+    chat.data.mode = .plan
+    chat.data.draft = "Start planning"
+    try require(space.enqueue(chat, provider: service), "queue Plan interview")
+    await space.job?.value
+    guard var pending = chat.data.pendingPlan, let items = chat.data.pendingItems,
+      items.count == 2 else { throw Issue("Missing Plan questions") }
+    try require(space.current == nil && pending.answers.isEmpty, "questions release queue without defaults")
+    pending.answers["db"] = .choice("a")
+    pending.step = 1
+    pending.answers["ui"] = .custom("  ")
+    try require(pending.message(for: items) == nil, "reject blank custom answer")
+    pending.answers["ui"] = .custom("Blue")
+    pending.step = 0
+    pending.answers["db"] = .choice("b")
+    try require(pending.message(for: items) == nil, "no early submission after Back")
+    pending.step = 1
+    pending.collapsed = true
+    chat.data.pendingPlan = pending
+    try require(space.persist(), "save collapsed questions")
+    // Use a file as the parent directory so this isolated archive cannot be written.
+    let blocked = Workspace(root, access: Access(root), storage: space.archive)
+    let blockedChat = blocked.chats[0]
+    blockedChat.data = chat.data
+    blockedChat.data.draft = "Change direction"
+    try require(!blocked.enqueue(blockedChat, provider: service)
+      && blockedChat.data.pendingPlan == pending && blocked.waiting.isEmpty,
+      "failed save keeps questions and draft")
+    try require(!blocked.enqueue(blockedChat, provider: service, answering: pending.id)
+      && blockedChat.data.pendingPlan == pending && blocked.waiting.isEmpty,
+      "failed save keeps answers")
+    let restored = Workspace(root, access: Access(root), storage: storage)
+    try await restored.load()
+    let target = restored.chats[0]
+    try require(target.data.pendingPlan == pending, "restore Plan progress")
+    let card = target.planBinding(for: pending)
+    card.wrappedValue.collapsed = false
+    try require(target.data.pendingPlan?.collapsed == false, "card edits reach the active questions")
+    target.data.draft = "private draft"
+    target.data.attachments = [Attachment(path: "Secrets.swift")]
+    target.data.mode = .agent
+    try require(!restored.enqueue(target, provider: Provider(), answering: pending.id)
+      && target.data.pendingPlan != nil, "consent protects pending answers")
+    try require(restored.enqueue(target, provider: service, answering: pending.id)
+      && !restored.enqueue(target, provider: service, answering: pending.id), "send answers once")
+    try require(card.wrappedValue.answers == pending.answers, "dismissed card can still read answers")
+    card.wrappedValue.answers.removeAll()
+    try require(target.data.pendingPlan == nil, "late edits cannot restore submitted questions")
+    await restored.job?.value
+    try require(target.data.entries.last?.planReply?.isFinished == true
+      && target.data.entries.last?.text == "Build locally."
+      && target.data.draft == "private draft" && target.data.attachments.count == 1,
+      "Plan answers preserve draft and yield Markdown")
+    for collapsed in [false, true] {
+      target.data.mode = .plan
+      target.data.attachments = []
+      target.data.draft = "Start planning"
+      _ = restored.enqueue(target, provider: service)
+      await restored.job?.value
+      target.data.pendingPlan?.collapsed = collapsed
+      let replacement = target.data.pendingPlan
+      try require(replacement != nil && card.wrappedValue.id == pending.id, "old card stays on its questions")
+      card.wrappedValue.collapsed = !collapsed
+      try require(target.data.pendingPlan == replacement, "old card cannot edit new questions")
+      target.data.draft = "Change direction"
+      try require(restored.enqueue(target, provider: service) && target.data.pendingPlan == nil,
+        "new instructions replace pending questions")
+      await restored.job?.value
+      try require(target.data.entries.last?.text == "A plain reply"
+        && target.data.entries.last?.planReply == nil, "plain text has no Plan controls")
+    }
+  }
+
   static func main() async throws {
     try require(Change.diff("a\nb\nc", "a\nd\nc") == ["  Line 2", "- b", "+ d"], "net line diff")
     let fm = FileManager.default
@@ -460,6 +552,7 @@ import ImageIO
     try require(try await disk.read(path) == "edited externally", "cancelled write")
     if let port = CommandLine.arguments.dropFirst().first {
       var provider = Provider(custom: true, base: "http://127.0.0.1:" + port + "/v1", model: "mock")
+      try await questions(root, storage: tmp.appendingPathComponent("Questions"), provider: provider)
       let test = Client(provider: provider, key: "", sessionID: "test")
       try await test.test()
       print("PASS tool exchange")

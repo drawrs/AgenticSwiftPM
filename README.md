@@ -29,6 +29,8 @@ Open `Agentic SwiftPM.xcodeproj` in Xcode and run the Agentic SwiftPM scheme on 
 
 Type `/fix`, `/ask`, `/plan`, `/build` or `/check` followed by a space and a message. `/agent` and `/review` still work. Type `@` and choose a file, or use the plus button. In Code, select text and use **Explain This** or **Attach**. This captures the exact selected text, even before saving. The AI flags outdated excerpts. The editor autosaves after a short delay.
 
+In **Plan**, questions appear above the message box when the model returns structured choices. Pick an option or type your own answer. Use **Next** and **Back** to review your answers, then **Submit** to send them together. Collapse the card and choose **Answer** to resume later. Sending a new message replaces the pending questions. Plain replies stay in chat. Only a structured, finished plan offers **Build This Plan**.
+
 In **Build**, Apple On-Device can list, search and read project files without asking. If it pauses to ask about file access, the app continues in the same session. The app shows tool progress and the final answer. Questions about design choices still appear in chat. If the model keeps asking without using tools, **Up Next** offers recovery options. Cloud use still requires approval.
 
 Choose **Fix My Error** before adding a screenshot. Paste the error, choose a screenshot from Photos or Files, or use **Paste Picture**. The app reads screenshots locally. Review and correct the text in the message box and remove personal details before sending. Only the reviewed text from the screenshot goes to the model. If recognition fails, type the message or try a clearer image.

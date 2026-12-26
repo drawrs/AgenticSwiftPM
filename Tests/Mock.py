@@ -73,6 +73,9 @@ class Mock(BaseHTTPRequestHandler):
 
         items = data["input"]
         last = items[-1]
+        if model == "interactive-plan":
+            assert '"type":"questions"' in data["instructions"]
+            return say(json.dumps({"type": "plan", "markdown": "1. Test the view."}))
         if model == "plan-limit":
             emit("response.output_text.delta", delta="Some")
             return emit("response.failed", response={"error": {"code": "subscription_sharing_usage_limit_exceeded"}})
@@ -142,7 +145,22 @@ class Mock(BaseHTTPRequestHandler):
                 "function": {"name": name, "arguments": json.dumps(args)}
             }]
 
-        if data["model"] == "diagnose":
+        if data["model"] == "questions":
+            assert all(t["function"]["name"] in ("read_file", "search", "list_files") for t in data["tools"])
+            assert '"type":"questions"' in data["messages"][0]["content"]
+            if last["content"] == "Start planning":
+                msg["content"] = json.dumps({"type": "questions", "questions": [
+                    {"id": "db", "prompt": "Storage?", "recommended": "a",
+                     "options": [{"id": "a", "label": "Cloud"}, {"id": "b", "label": "Local"}]},
+                    {"id": "ui", "prompt": "Color?", "options": [{"id": "a", "label": "Red"}]}
+                ]})
+            elif last["content"] == "Change direction":
+                msg["content"] = "A plain reply"
+            else:
+                assert last["content"] == "Storage?\nLocal\n\nColor?\nBlue"
+                assert "private draft" not in json.dumps(data)
+                msg["content"] = json.dumps({"type": "plan", "markdown": "Build locally."})
+        elif data["model"] == "diagnose":
             assert all(t["function"]["name"] in ("read_file", "search", "list_files") for t in data["tools"])
             assert all(m["content"] is None or isinstance(m["content"], str) for m in data["messages"])
             if last["role"] == "user":

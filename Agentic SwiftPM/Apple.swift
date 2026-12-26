@@ -328,7 +328,7 @@ extension Workspace {
           try Task.checkCancellation()
           answer = snapshot.content
           // Local Build may need another turn. Only show its final answer.
-          if !task.isLocalBuild { partial = answer }
+          if !task.isLocalBuild && task.mode != .plan { partial = answer }
         }
       } catch {
         try Task.checkCancellation()

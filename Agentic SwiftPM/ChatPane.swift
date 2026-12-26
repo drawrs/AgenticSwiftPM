@@ -33,6 +33,8 @@ struct ChatPane: View {
   private struct Transfer {
     let provider: Provider
     let proposal: Entry?
+    let questionID: UUID?
+    let chatID: UUID
   }
   @State private var transfer: Transfer?
   @State private var unavailable: String?
@@ -67,6 +69,18 @@ struct ChatPane: View {
       .safeAreaBar(edge: .bottom) {
         VStack(spacing: 8) {
           status
+          if let pending = chat.data.pendingPlan, let items = chat.data.pendingItems {
+            let id = pending.id
+            PlanQuestionCard(pending: chat.planBinding(for: pending), items: items, composerFocused: typing) {
+              submit(chat, answering: id)
+            }
+            .id(id)
+            .task(id: pending) {
+              try? await Task.sleep(for: .milliseconds(200))
+              if !Task.isCancelled { space.persist() }
+            }
+            .onDisappear { space.persist() }
+          }
           composer
         }.padding(.horizontal, 14).padding(.bottom, 10).frame(maxWidth: 800)
       }
@@ -101,7 +115,9 @@ struct ChatPane: View {
         titleVisibility: .visible, presenting: transfer
       ) { destination in
         Button("Share and Send") {
-          _ = space.enqueue(chat, provider: destination.provider, confirmed: true, applying: destination.proposal)
+          guard destination.chatID == chat.id else { return }
+          _ = space.enqueue(chat, provider: destination.provider, confirmed: true,
+            applying: destination.proposal, answering: destination.questionID)
         }
         Button("Cancel", role: .cancel) {}
       } message: { destination in
@@ -350,7 +366,7 @@ struct ChatPane: View {
           typing = true
         }
       }
-      if entry.mode == .plan {
+      if entry.mode == .plan, entry.planReply?.isFinished == true, chat.data.pendingPlan == nil {
         Button("Build This Plan", systemImage: "hammer") {
           chat.data.mode = .agent
           chat.data.draft = "Implement this plan:\n" + entry.text
@@ -405,7 +421,7 @@ struct ChatPane: View {
     space.persist()
     typing = true
   }
-  func submit(_ target: Conversation, applying proposal: Entry? = nil) {
+  func submit(_ target: Conversation, applying proposal: Entry? = nil, answering questionID: UUID? = nil) {
     let value = target.data.provider ?? provider
     if let mode = value.apple, let problem = AppleAgent.problem(mode) {
       unavailable = problem
@@ -417,13 +433,13 @@ struct ChatPane: View {
     }
     if space.needsConsent(target, value) {
       if target === chat {
-        transfer = Transfer(provider: value, proposal: proposal)
+        transfer = Transfer(provider: value, proposal: proposal, questionID: questionID, chatID: target.id)
       } else {
         space.error = "The new chat uses a different AI service. Check the message, then send it to confirm."
       }
       return
     }
-    if space.enqueue(target, provider: value, applying: proposal) { follow = true }
+    if space.enqueue(target, provider: value, applying: proposal, answering: questionID) { follow = true }
   }
   private var sendable: Bool {
     !chat.data.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

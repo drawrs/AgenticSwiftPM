@@ -93,10 +93,15 @@ extension Workspace {
   @discardableResult
   func enqueue(
     _ chat: Conversation, provider: Provider, confirmed: Bool = false,
-    applying proposal: Entry? = nil
+    applying proposal: Entry? = nil, answering questionID: UUID? = nil
   ) -> Bool {
     var prompt = chat.data.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let proposal {
+    if let questionID {
+      guard proposal == nil, let pending = chat.data.pendingPlan, pending.id == questionID,
+        let items = chat.data.pendingItems, let answers = pending.message(for: items)
+      else { return false }
+      prompt = answers
+    } else if let proposal {
       guard canApply(proposal, in: chat),
         chat.data.entries.contains(where: { $0.id == proposal.id }),
         let error = chat.data.entries.first(where: { $0.run == proposal.run && $0.role == "user" })
@@ -120,17 +125,19 @@ extension Workspace {
       return false
     }
     let saved = chat.data
+    let useDraft = proposal == nil && questionID == nil
     let task = Request(
-      chat: chat.id, prompt: prompt, mode: proposal == nil ? saved.mode : .agent,
+      chat: chat.id, prompt: prompt, mode: useDraft ? saved.mode : (questionID == nil ? .agent : .plan),
       provider: provider,
       appliesTo: proposal?.id, diagnosis: proposal?.proposal,
-      attachments: proposal == nil ? saved.attachments : [], approvedTransfer: confirmed)
+      attachments: useDraft ? saved.attachments : [], approvedTransfer: confirmed)
     waiting.append(task)
     if saved.title == "New chat" { chat.data.title = String(prompt.prefix(52)) }
     chat.data.archived = false
     chat.data.finished = false
     chat.data.updated = Date()
-    if proposal == nil {
+    chat.data.pendingPlan = nil
+    if useDraft {
       chat.data.draft = ""
       chat.data.attachments = []
     }
@@ -203,6 +210,9 @@ extension Workspace {
       do {
         try await execute(task)
         try Task.checkCancellation()
+        if task.mode == .plan {
+          owner.data.finishPlan(run: task.id, superseded: waiting.contains { $0.chat == task.chat })
+        }
         if task.mode == .fix,
           let i = log.lastIndex(where: { $0.run == task.id && $0.role == "assistant" }),
           log[i].text.split(separator: "\n").contains(where: {
@@ -255,7 +265,7 @@ extension Workspace {
   private func execute(_ task: Request) async throws {
     var client = Client(
       provider: task.provider, key: task.provider.key(), sessionID: task.chat.uuidString)
-    client.onText = { [weak self] in self?.partial = $0 }
+    if task.mode != .plan { client.onText = { [weak self] in self?.partial = $0 } }
     let tools =
       task.mode == .agent
       ? Client.tools : Client.readTools + (task.mode == .review ? [Client.reviewTool] : [])
@@ -305,7 +315,18 @@ extension Workspace {
           """,
         ]
       ]
-      messages += log.filter { $0.role != "event" && $0.run != task.id }.suffix(9).map {
+      let earlier = log.filter { $0.role != "event" && $0.run != task.id }
+      // Keep the original request and decisions from a long, uninterrupted planning session.
+      let recent = earlier.suffix(9)
+      if task.mode == .plan {
+        let decisions = earlier.reversed().prefix { $0.mode == .plan && $0.planReply?.isFinished != true }
+          .filter { entry in entry.role == "user" && !recent.contains { $0.id == entry.id } }
+          .reversed().map(\.text).joined(separator: "\n\n")
+        if !decisions.isEmpty {
+          messages.append(["role": "user", "content": "Earlier planning decisions:\n" + decisions.suffix(6000)])
+        }
+      }
+      messages += recent.map {
         // Earlier pictures are not sent again.
         let pictured = $0.attachments?.contains { $0.image != nil } == true
         return [

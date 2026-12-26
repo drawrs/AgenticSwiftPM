@@ -288,6 +288,14 @@ extension Checks {
     await space.job?.value
     try require(space.log.last?.text == "saw it", "picture sent to plan")
 
+    provider.chatgpt = "interactive-plan"
+    chat.data.mode = .plan
+    chat.data.draft = "Plan a test"
+    try require(space.enqueue(chat, provider: provider), "queue Responses planning request")
+    await space.job?.value
+    try require(chat.data.entries.last?.planReply?.isFinished == true
+      && chat.data.entries.last?.text == "1. Test the view.", "Responses stream yields a finished plan")
+
     func ask(_ model: String) async throws -> JSON {
       try await Client(provider: Provider(chatgpt: model), key: "", sessionID: "test").reply(
         [["role": "user", "content": "Hi"]], tools: Client.tools)
