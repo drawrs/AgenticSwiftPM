@@ -167,14 +167,13 @@ struct Studio: View {
   func perform(_ action: @escaping () async throws -> Void) {
     Task { do { try await action() } catch { space.error = error.localizedDescription } }
   }
-  func play() {
+  func play(chat: Conversation? = nil, entry: UUID? = nil) {
     perform {
-      for doc in space.tabs where doc.dirty { try await space.save(doc) }
-      let url = space.disk.root
-      UIApplication.shared.open(url) { opened in
-        if !opened && !OpenIn.show(url) {
-          space.error = "Couldn't hand the project to another app. Open it in Swift Playground."
-        }
+      try await space.handOff(chat: chat, entry: entry) { url in
+        guard library.opened.contains(where: { $0 === space }) else { return false }
+        let opened = await UIApplication.shared.open(url)
+        guard library.opened.contains(where: { $0 === space }) else { return false }
+        return opened || OpenIn.show(url)
       }
     }
   }

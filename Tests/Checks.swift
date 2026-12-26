@@ -252,6 +252,93 @@ import ImageIO
     let result = try await Workspace.diagnosticText(png())
     try require(result.contains("score"), "read compiler text from a screenshot locally")
   }
+  static func runFeedback(_ root: URL, storage: URL) async throws {
+    let space = Workspace(root, access: Access(root), storage: storage)
+    let chat = space.chats[0]
+    let run = UUID()
+    let reply = Entry(role: "assistant", text: "Built quiz", run: run)
+    chat.data.entries = [reply, Entry(role: "assistant", text: "Explanation", run: UUID())]
+    space.history = [Change(id: UUID(), run: run, path: "Quiz.swift", before: nil, after: "Quiz", pending: false)]
+    try require(space.latestChange(in: chat) == reply.id, "read-only reply keeps the latest Run")
+    let doc = Document("Quiz.swift", "")
+    doc.text = "draft"
+    doc.conflict = true
+    space.tabs = [doc]
+    var opens = 0
+    do {
+      try await space.handOff(chat: chat, entry: reply.id) { _ in opens += 1; return true }
+      fatalError("opened with a conflict")
+    } catch {}
+    try require(opens == 0 && chat.pendingRun == nil && !space.openingProject, "failed save stops Run")
+    let file = root.appendingPathComponent("Quiz.swift")
+    try "".write(to: file, atomically: true, encoding: .utf8)
+    doc.conflict = false
+    try await space.handOff { _ in
+      (try? String(contentsOf: file, encoding: .utf8)) == "draft"
+    }
+    try require(!doc.dirty && chat.pendingRun == nil, "toolbar saves before opening without a card")
+    space.tabs = []
+    try FileManager.default.removeItem(at: file)
+    do {
+      try await space.handOff(chat: chat, entry: reply.id) { _ in false }
+      fatalError("ignored failed handoff")
+    } catch {}
+    try require(chat.pendingRun == nil && !space.openingProject, "failed open allows retry")
+    try await space.handOff(chat: chat, entry: reply.id) { url in
+      opens += 1
+      _ = space.newChat()
+      try? await space.handOff(chat: chat, entry: reply.id) { _ in opens += 1; return true }
+      return url == root.standardizedFileURL
+    }
+    try require(opens == 1 && chat.pendingRun == reply.id && space.chats[0].pendingRun == nil,
+      "one handoff stays with the original chat")
+    try require(Conversation(chat.data).pendingRun == nil, "no card in saved history")
+    chat.clearRun()
+    try require(chat.pendingRun == nil && chat.acknowledgedRun == nil, "dismiss without a result")
+    chat.data.provider = Provider(apple: .device)
+    chat.data.lastAddress = chat.data.provider?.address
+    for choice in [RunReport.compilerError, .unexpectedResult] {
+      for input in ["", "draft", "image"] {
+        chat.data.mode = .agent
+        chat.data.draft = input == "draft" ? "notes" : ""
+        chat.data.attachments = input == "image" ? [Attachment(path: "", image: "quiz.jpg")] : []
+        let original = chat.data
+        try await space.handOff(chat: chat, entry: reply.id) { _ in true }
+        chat.acknowledgeRun()
+        try require(chat.pendingRun == nil && chat.acknowledgedRun == reply.id &&
+          chat.data.draft == original.draft && chat.data.attachments.first?.id == original.attachments.first?.id,
+          "success is local and preserves composer")
+        try await space.handOff(chat: chat, entry: reply.id) { _ in true }
+        var target = space.prepareReport(choice, in: chat)
+        if !input.isEmpty {
+          try require(target == nil && chat.pendingRun == reply.id, "cancel keeps the card")
+          target = space.prepareReport(choice, in: chat, separate: true)
+          try require(target !== chat && chat.data.mode == .agent && chat.data.draft == original.draft &&
+            chat.data.attachments.first?.id == original.attachments.first?.id, "separate report protects " + input)
+        } else {
+          try require(target === chat, "empty composer reused")
+        }
+        guard let target else { throw Issue("Missing report") }
+        try require(target.data.mode == (choice == .compilerError ? .fix : .ask) &&
+          (choice == .compilerError ? target.data.draft.isEmpty : target.data.draft.contains("What happened")) &&
+          target.data.attachments.isEmpty && target.data.provider == original.provider &&
+          space.needsConsent(target, Provider()) && chat.pendingRun == nil &&
+          space.current == nil && space.waiting.isEmpty && chat.data.entries.count == 2,
+          "report waits for review and keeps consent checks")
+      }
+    }
+    try await space.handOff(chat: chat, entry: reply.id) { _ in true }
+    let next = UUID()
+    chat.data.entries.append(Entry(role: "assistant", text: "New change", run: next))
+    space.history.append(Change(id: UUID(), run: next, path: "Quiz.swift", before: "Quiz", after: "New", pending: false))
+    try require(chat.pendingRun == nil, "newer change clears card")
+    try await space.handOff(chat: chat, entry: chat.data.entries.last!.id) { _ in true }
+    let library = Library(storage: storage)
+    library.opened = [space]
+    try await library.close(space)
+    try require(chat.pendingRun == nil, "closing project clears card")
+  }
+
   static func main() async throws {
     try require(Change.diff("a\nb\nc", "a\nd\nc") == ["  Line 2", "- b", "+ d"], "net line diff")
     let fm = FileManager.default
@@ -272,6 +359,7 @@ import ImageIO
     func write(_ path: String, _ value: String) throws {
       try value.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
     }
+    try await runFeedback(root, storage: tmp.appendingPathComponent("Feedback"))
     try await screenshotTest()
     try write("ContentView.swift", "hello")
     try write("Secrets.swift", "forbidden")
@@ -481,8 +569,12 @@ import ImageIO
       await reopened.job?.value
       try require(try await disk.read(path) == "mock edit" && fork.data.draft == "Unsent notes"
         && !reopened.canApply(fresh, in: fork), "approved fix applied once and draft kept")
+      let result = fork.data.entries.last!
+      try await reopened.handOff(chat: fork, entry: result.id) { _ in true }
+      try require(fork.pendingRun == result.id && fork.data.draft == "Unsent notes",
+        "Run Again after Apply Fix leaves notes intact")
       try await reopened.apply(reopened.preview(reopened.runs[0]))
-      try require(try await disk.read(path) == "v2", "undo approved fix")
+      try require(try await disk.read(path) == "v2" && fork.pendingRun == nil, "undo approved fix clears card")
       fork.data.mode = .review
       provider.model = "echo"
       reopened.foreground = false

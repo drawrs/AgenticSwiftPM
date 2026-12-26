@@ -63,7 +63,16 @@ final class Access {
   var files = [String]()
   var tabs = [Document]()
   var selected: Document?
-  var history = [Change]()
+  var openingProject = false
+  var history = [Change]() {
+    didSet {
+      for chat in chats {
+        if let entry = chat.pendingRun ?? chat.acknowledgedRun, latestChange(in: chat) != entry {
+          chat.clearRun()
+        }
+      }
+    }
+  }
   var conflicts = Set<String>()
   var job: Task<Void, Never>?
   var busy = Set<String>()
@@ -293,6 +302,7 @@ final class Access {
       files.sort()
     }
     history = await disk.changes()
+    if self.current?.id == run { owner.clearRun() }
     note("Saved \(path)")
     return "Saved \(path)"
   }

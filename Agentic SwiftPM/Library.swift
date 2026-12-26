@@ -148,6 +148,7 @@ struct RecentProject: Identifiable, Codable {
     guard !space.running, space.waiting.isEmpty, !space.tabs.contains(where: \.dirty),
       space.persist()
     else { throw Issue("Workspace still busy.") }
+    for chat in space.chats { chat.clearRun() }
     opened.removeAll { $0 === space }
   }
   func update(_ window: UUID, active visible: Bool) {

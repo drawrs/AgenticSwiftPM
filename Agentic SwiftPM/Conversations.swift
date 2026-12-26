@@ -124,8 +124,29 @@ struct Transcript: Codable {
   var finished = false
 }
 
+enum RunReport {
+  case compilerError, unexpectedResult
+
+  var mode: Behavior { self == .compilerError ? .fix : .ask }
+  var draft: String {
+    self == .compilerError ? "" : "I expected: \nWhat happened: \nWhy might this happen?"
+  }
+}
+
 @Observable final class Conversation: Identifiable {
   var data: Transcript
+  // A handoff says nothing about whether the student ran the app.
+  var pendingRun: UUID?
+  var acknowledgedRun: UUID?
+  var hasDraft: Bool { !data.draft.isEmpty || !data.attachments.isEmpty }
+  func clearRun() {
+    pendingRun = nil
+    acknowledgedRun = nil
+  }
+  func acknowledgeRun() {
+    acknowledgedRun = pendingRun
+    pendingRun = nil
+  }
   var id: UUID { data.id }
   init(_ data: Transcript = Transcript()) { self.data = data }
 }
@@ -156,6 +177,50 @@ struct Archive: Codable {
 }
 
 extension Workspace {
+  func latestChange(in chat: Conversation) -> UUID? {
+    let runs = Set(history.map(\.run))
+    return chat.data.entries.last {
+      $0.role == "assistant" && $0.run != current?.id && $0.run.map(runs.contains) == true
+    }?.id
+  }
+
+  func handOff(chat: Conversation? = nil, entry: UUID? = nil,
+               open: (URL) async -> Bool) async throws {
+    guard !openingProject else { return }
+    openingProject = true
+    defer { openingProject = false }
+    let checkpoint = history.last?.id
+    chat?.clearRun()
+    for doc in tabs where doc.dirty { try await save(doc) }
+    guard !tabs.contains(where: \.dirty) else {
+      throw Issue("Your edits changed while saving. Tap Run again.")
+    }
+    guard await open(disk.root) else {
+      throw Issue("Couldn’t open the project. Check that Swift Playgrounds is installed and try Run again.")
+    }
+    if let chat, let entry, chats.contains(where: { $0 === chat }),
+      history.last?.id == checkpoint, latestChange(in: chat) == entry {
+      chat.pendingRun = entry
+    }
+  }
+
+  @discardableResult
+  func prepareReport(_ report: RunReport, in chat: Conversation, separate: Bool = false) -> Conversation? {
+    guard chat.pendingRun != nil, separate || !chat.hasDraft else { return nil }
+    let target: Conversation
+    if separate {
+      target = newChat(Transcript(draft: report.draft, mode: report.mode,
+        provider: chat.data.provider, lastAddress: chat.data.lastAddress))
+    } else {
+      target = chat
+      target.data.mode = report.mode
+      target.data.draft = report.draft
+      persist()
+    }
+    chat.clearRun()
+    return target
+  }
+
   func loadArchive() throws {
     guard FileManager.default.fileExists(atPath: archive.path) else { return }
     let snapshot = try JSONDecoder().decode(Archive.self, from: Data(contentsOf: archive))

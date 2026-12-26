@@ -28,7 +28,8 @@ struct ChatPane: View {
   @Binding var queue: Bool
   let select: (UUID) -> Void
   let review: (UUID?, Bool) -> Void
-  let play: () -> Void
+  let play: (Conversation, UUID) -> Void
+  @State private var report: RunReport?
   private struct Transfer {
     let provider: Provider
     let proposal: Entry?
@@ -107,6 +108,18 @@ struct ChatPane: View {
         Text(
           "\(destination.provider.name) at \(destination.provider.address) will receive recent messages, your prompt, attachments, pictures and requested project files."
         )
+      }
+      .alert("Keep your draft in this chat?", isPresented: Binding(
+        get: { report != nil }, set: { if !$0 { report = nil } }
+      ), presenting: report) { choice in
+        Button("Open New Chat") {
+          if let target = space.prepareReport(choice, in: chat, separate: true) {
+            select(target.id)
+          }
+        }
+        Button("Cancel", role: .cancel) {}
+      } message: { _ in
+        Text("Start a separate chat for the report. Your draft and attachments will stay here.")
       }
       .photosPicker(
         isPresented: $photos, selection: $picked, maxSelectionCount: Workspace.pictureLimit,
@@ -242,6 +255,9 @@ struct ChatPane: View {
         .onChange(of: chat.data.entries.count) { _, _ in
           if follow { reader.scrollTo("latest", anchor: .bottom) }
         }
+        .onChange(of: chat.pendingRun) { _, entry in
+          if let entry { reader.scrollTo(entry, anchor: .bottom) }
+        }
         .onChange(of: space.partial) { _, _ in
           if mine && follow { reader.scrollTo("latest", anchor: .bottom) }
         }
@@ -274,8 +290,41 @@ struct ChatPane: View {
         AgentReply(source: entry.text).equatable().textSelection(.enabled)
       }
       if entry.role == "user" || finished(entry) { actions(entry) }
+      if entry.role == "assistant", space.latestChange(in: chat) == entry.id {
+        Text("Run opens your current project. Tap Run in Swift Playgrounds to try it.")
+          .font(.footnote).foregroundStyle(.secondary)
+        if chat.pendingRun == entry.id {
+          runCard
+        } else if chat.acknowledgedRun == entry.id {
+          Label("Great! Try one more example.", systemImage: "lightbulb").font(.callout)
+        }
+      }
     }.frame(maxWidth: .infinity, alignment: entry.role == "user" ? .trailing : .leading)
   }
+  private var runCard: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text("How did it go?").font(.headline)
+      Button("It worked", systemImage: "hand.thumbsup") { chat.acknowledgeRun() }
+      Button("I got an error", systemImage: "wrench.and.screwdriver") { prepare(.compilerError) }
+        .disabled(scanning)
+      Button("Something isn’t right", systemImage: "questionmark.bubble") { prepare(.unexpectedResult) }
+        .disabled(scanning)
+      Button("I haven’t tried it yet") { chat.clearRun() }
+    }
+    .buttonStyle(.bordered).controlSize(.large).fixedSize(horizontal: false, vertical: true)
+    .padding().frame(maxWidth: .infinity, alignment: .leading)
+    .background(Color.accentColor.opacity(0.06), in: .rect(cornerRadius: 18))
+  }
+
+  private func prepare(_ choice: RunReport) {
+    if chat.hasDraft {
+      report = choice
+    } else if space.prepareReport(choice, in: chat) != nil {
+      cursor = nil
+      typing = true
+    }
+  }
+
   // A task can reply several times. Only its last reply gets actions, once the work is over.
   func finished(_ entry: Entry) -> Bool {
     space.current?.id != entry.run
@@ -309,8 +358,11 @@ struct ChatPane: View {
         }.disabled(!chat.data.draft.isEmpty)
       }
       if let run = entry.run, space.history.contains(where: { $0.run == run }) {
-        if chat.data.entries.contains(where: { $0.run == run && $0.appliesTo != nil }) {
-          Button("Run Again", systemImage: "play.fill", action: play).disabled(space.running)
+        if space.latestChange(in: chat) == entry.id {
+          let applied = chat.data.entries.contains { $0.run == run && $0.appliesTo != nil }
+          Button(applied ? "Run Again" : "Run", systemImage: "play.fill") {
+            play(chat, entry.id)
+          }.disabled(space.running || space.openingProject)
         }
         Button("See Changes", systemImage: "doc.text.magnifyingglass") { review(run, false) }
         Button("Undo", systemImage: "arrow.uturn.backward") { review(run, true) }

@@ -37,7 +37,18 @@ When the AI has inspected the code and proposed a fix, **Apply Fix** submits a s
 
 In other modes, the plus button can attach up to four pictures to a message: from Photos, from Files, or a copied one. They are shrunk before sending, and location and camera details are removed. The AI service must accept images. Do not share photos of people or anything showing personal details.
 
-**Run** saves open files and hands the project to the system. If an **Open in** menu appears, choose Swift Playgrounds, then tap Run; other apps cannot start it for you.
+### Build → Run → Fix
+
+Choose **Run** beside the latest completed change in chat. This saves open edits and opens the current project. If an **Open In** menu appears, choose Swift Playgrounds. **Tap Run inside Swift Playgrounds** to try the app. If saving or opening fails, resolve the problem and try Run again.
+
+Answer **How did it go?** in split view or when you return to that chat. Opening the project or showing a menu never counts as a test result. The toolbar and Command-R still open the project without asking.
+
+- **It worked** gives a local acknowledgment. Try another example.
+- **I got an error** opens **Fix My Error**. Type the error or add a screenshot, check the text, then send it. Review the explanation before **Apply Fix**. Choose **Run Again** after the change.
+- **Something isn’t right** opens **Ask**. Fill in what you expected and what happened, then send. Review the explanation before switching to **Build** to request an edit.
+- **I haven’t tried it yet** dismisses the question, including after a canceled menu. Choose **Run** to bring it back.
+
+Choosing an answer sends nothing and leaves project files alone. If you have a draft or attachment, open a new chat for the report or cancel to stay here. The question expires when you close the project or make a newer change in that chat.
 
 | Keyboard shortcut | Action |
 | --- | --- |
@@ -85,3 +96,11 @@ For device validation, repeat these checks with two disposable projects in both 
 6. Interrupt after a write, reopen, review the paused queue, and resume. Check for duplicate changes. Move the package and confirm the library reconnects or offers manual recovery.
 7. In a disposable Tap Counter project, introduce a misspelled variable and run it. Try both pasted text and a screenshot in Fix My Error. Correct the preview and verify the explanation leaves the code untouched. Change the file externally and confirm Apply Fix pauses. Repeat with a fresh explanation, apply once, run the same package again, and undo. Check an unrelated edit survives.
 8. On an eligible iPad, try a request larger than the local context window. Decline cloud use, then repeat and approve it. Verify a queued local task stays local, including after relaunch. Check the unavailable and quota messages on a device where those conditions apply.
+
+
+### Quiz walkthrough on iPad
+
+1. Build a quiz that awards one point per correct answer. Use chat **Run**, cancel the menu if available, and dismiss the question. Run again in split view, answer correctly and choose **It worked**. Check that no message was sent.
+2. Ask Build to introduce a misspelled score variable. Run, choose **I got an error**, and review the recognized screenshot text. Send, then type unsent notes before **Apply Fix**. Confirm **Run Again** opens the same project and preserves the notes.
+3. Build a version that increments twice. Choose **Something isn’t right**. In Ask, enter “I expected one point. One correct answer added two.” Confirm the explanation leaves files alone. Request a Build to correct it and run again.
+4. Repeat with a draft and with a picture attached. Cancel the new chat prompt, then accept it. Confirm the original composer stays intact. Switch chats and projects during opening, tap Run repeatedly, and check that only the originating chat shows one question. Close and reopen the project to check that it expires.
