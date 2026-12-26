@@ -6,6 +6,7 @@ struct RecentProject: Identifiable, Codable {
   let fingerprint: String?
   let grant: Data?
   let child: String?
+  var app: String? = nil
   var name: String { URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent }
   nonisolated static func fingerprint(_ url: URL) -> String? {
     guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -14,6 +15,19 @@ struct RecentProject: Identifiable, Codable {
       let created = attrs[.creationDate] as? Date
     else { return nil }
     return "\(volume)-\(inode)-\(created.timeIntervalSince1970)"
+  }
+  /// The app's own ID from Package.swift. It stays the same when the whole folder is saved again.
+  nonisolated static func appID(_ package: URL) -> String? {
+    guard
+      let text = try? String(
+        contentsOf: package.appendingPathComponent("Package.swift"), encoding: .utf8),
+      let found = text.firstMatch(of: #/bundleIdentifier:\s*"([^"]+)"/#)
+    else { return nil }
+    return String(found.1)
+  }
+  /// Swift Playground may replace the folder when it saves, which changes its fingerprint.
+  func replaced(by package: URL) -> Bool {
+    app != nil && package.standardizedFileURL.path == path && app == Self.appID(package)
   }
   func resolve() throws -> (URL, Access) {
     guard let grant else { throw Issue("Locate the project to renew access.") }
@@ -29,7 +43,8 @@ struct RecentProject: Identifiable, Codable {
     {
       package = found
     }
-    guard let fingerprint, fingerprint == Self.fingerprint(package) else {
+    guard fingerprint != nil && fingerprint == Self.fingerprint(package) || replaced(by: package)
+    else {
       throw Issue("Project identity changed. Locate it to confirm.")
     }
     return (package, access)
@@ -61,6 +76,7 @@ struct RecentProject: Identifiable, Codable {
   func match(_ url: URL) -> RecentProject? {
     guard let fingerprint = RecentProject.fingerprint(url) else { return nil }
     return recent.first { $0.fingerprint == fingerprint }
+      ?? recent.first { $0.replaced(by: url) }
   }
   func open(_ url: URL, grant: Access, link: RecentProject? = nil, migrate: Bool = false)
     async throws -> Workspace
@@ -94,7 +110,8 @@ struct RecentProject: Identifiable, Codable {
       id: id, path: url.path, fingerprint: fingerprint,
       grant: try? grant.url.bookmarkData(
         options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil),
-      child: grant.url.standardizedFileURL == url ? nil : url.lastPathComponent)
+      child: grant.url.standardizedFileURL == url ? nil : url.lastPathComponent,
+      app: RecentProject.appID(url))
     let next = [record] + recent.filter { $0.id != id }
     try fm.createDirectory(at: storage, withIntermediateDirectories: true)
     try JSONEncoder().encode(next).write(to: index, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

@@ -31,7 +31,8 @@ nonisolated struct Hit: Identifiable {
 actor Project {
   nonisolated let root: URL
   private let journal: URL
-  private let originalIdentity: String?
+  private var folderID: String?
+  private var appID: String?
   private let fm = FileManager.default
   private var history = [Change]()
   private let limit = 1_000_000
@@ -42,7 +43,8 @@ actor Project {
   }
   init(_ url: URL, storage: URL = .applicationSupportDirectory, identity: UUID? = nil) {
     root = url.standardizedFileURL
-    originalIdentity = RecentProject.fingerprint(url)
+    folderID = RecentProject.fingerprint(url)
+    appID = RecentProject.appID(url)
     let key = identity?.uuidString ?? Self.legacyKey(url)
     journal = storage.appendingPathComponent("Checkpoints/\(key).json")
   }
@@ -77,10 +79,21 @@ actor Project {
       ].contains((n as NSString).pathExtension)
   }
 
+  // The folder must still be this app. Swift Playground may replace it when saving, so a new
+  // folder at the same path is accepted only if it has the same app ID.
+  private func confirmLocation() throws {
+    let now = RecentProject.fingerprint(root)
+    guard now != folderID else { return }
+    guard now != nil, let appID, appID == RecentProject.appID(root) else {
+      throw Issue("Project location changed. Reopen the original package.")
+    }
+    folderID = now
+  }
+
   // Validate every component again for each operation, including undo.
   private func checked(_ path: String, folder: Bool = false) throws -> URL {
-    guard originalIdentity == RecentProject.fingerprint(root),
-      try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false
+    try confirmLocation()
+    guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false
     else {
       throw Issue("Project location changed.")
     }
@@ -130,9 +143,8 @@ actor Project {
   }
 
   func paths() throws -> [String] {
-    guard originalIdentity == RecentProject.fingerprint(root) else {
-      throw Issue("Project location changed. Reopen the original package.")
-    }
+    try confirmLocation()
+    appID = RecentProject.appID(root)
     var found = [String]()
     func walk(_ prefix: String, _ dir: URL) throws {
       for name in try fm.contentsOfDirectory(atPath: dir.path) where allowed(name) {

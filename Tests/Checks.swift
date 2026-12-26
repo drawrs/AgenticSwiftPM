@@ -326,6 +326,20 @@ import ImageIO
       let same = try await library.open(root, grant: Access(tmp))
       let second = try await library.open(other, grant: Access(other))
       try require(first === same && first !== second, "one workspace per package")
+      // Swift Playground saving: a new folder takes the place of the old one.
+      let saved = try Starter.counter.create(name: "Saved", in: tmp)
+      let before = try await library.open(saved, grant: Access(saved))
+      let copy = tmp.appendingPathComponent("Copy.swiftpm")
+      let print1 = RecentProject.fingerprint(saved)
+      try fm.copyItem(at: saved, to: copy)
+      _ = try fm.replaceItemAt(saved, withItemAt: copy, options: .usingNewMetadataOnly)
+      try require(RecentProject.fingerprint(saved) != print1, "save changes the folder identity")
+      try require(try await before.disk.paths().count == 3, "open project survives a save")
+      try require(library.match(saved)?.id == before.id, "history survives a save")
+      try await library.close(before)
+      let record = library.recent.first { $0.id == before.id }!
+      let found = try record.resolve().0.standardizedFileURL.path
+      try require(found == saved.standardizedFileURL.path, "recent project reopens after a save: " + found)
       let moved = tmp.appendingPathComponent("Renamed.swiftpm")
       try await library.close(second)
       try fm.moveItem(at: other, to: moved)
