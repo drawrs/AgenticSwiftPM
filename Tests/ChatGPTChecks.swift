@@ -12,9 +12,13 @@ final class FakeOpenAI {
   var scope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
   var lifetime = 3600.0
   var refreshError: (Int, String)?
+  /// How many codes to refuse, as OpenAI can right after registering an app.
+  var spent = 0
   var refreshes = 0
   var requests = [(url: URL, fields: [String: String])]()
   var disk: Data?
+  /// What each page the browser opened was asked for.
+  var pages = [[String: String]]()
 
   init() {
     func make() -> SecKey {
@@ -71,6 +75,10 @@ final class FakeOpenAI {
           "expires_in": lifetime,
         ]
       }
+    case "/api/accounts/oauth/token" where spent > 0:
+      spent -= 1
+      status = 400
+      json = ["error": "invalid_grant"]
     case "/api/accounts/oauth/token":
       json = [
         "access_token": "access-0", "refresh_token": "refresh-0", "id_token": identity(),
@@ -101,9 +109,13 @@ final class FakeOpenAI {
     let (_, response) = try await session.data(from: back)
     let http = response as! HTTPURLResponse
     guard http.statusCode == 302 else { return }
-    guard http.value(forHTTPHeaderField: "Location") == "agenticswiftpm://signed-in" else {
-      throw Issue("Unexpected redirect")
+    let next = http.value(forHTTPHeaderField: "Location") ?? ""
+    if next.hasPrefix("https://auth.openai.com/api/accounts/authorize?") {
+      pages.append(asked)
+      return try await browse(URL(string: next)!, reply: reply)
     }
+    guard next == "agenticswiftpm://signed-in" else { throw Issue("Unexpected redirect") }
+    pages.append(asked)
   }
 }
 
@@ -169,6 +181,19 @@ extension Checks {
     fake.scope = "openid profile email"
     try await fails("plan permission required", "allow this app") { try await attempt() }
     fake.scope = "offline_access chatgpt.tokens.use.direct"
+    fake.spent = 1
+    fake.pages = []
+    try await attempt()
+    try require(
+      fake.pages.map { $0["client_id"] } == ["dynamic_agent_client", "oaiapp_test"]
+        && fake.pages[1]["agent_name_hint"] == nil
+        && ["state", "nonce", "code_challenge"].allSatisfy {
+          fake.pages[0][$0] != fake.pages[1][$0]
+        }, "refused first code retried with the issued client")
+    fake.spent = 2
+    fake.pages = []
+    try await fails("refused twice stops and says why", "invalid_grant") { try await attempt() }
+    try require(fake.pages.count == 2 && fake.spent == 0, "retried only once")
 
     let callback = Callback()
     fake.disk = nil

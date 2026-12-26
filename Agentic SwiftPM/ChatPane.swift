@@ -28,7 +28,22 @@ struct ChatPane: View {
   @Binding var queue: Bool
   let select: (UUID) -> Void
   let review: (UUID?, Bool) -> Void
-  @State private var transfer: Provider?
+  let play: () -> Void
+  private struct Transfer {
+    let provider: Provider
+    let proposal: Entry?
+  }
+  @State private var transfer: Transfer?
+  @State private var unavailable: String?
+  @State private var scanning = false
+  private var fixing: Bool { chat.data.mode == .fix }
+  private var choices: [Provider] {
+    var result: [Provider] = []
+    for choice in [model, provider, .firstRun, Provider()] where !result.contains(where: {
+      $0.address == choice.address && $0.name == choice.name
+    }) { result.append(choice) }
+    return result.filter { $0.apple != nil } + result.filter { $0.apple == nil }
+  }
   @State private var follow = true
   @State private var picker = false
   @State private var needsKey = false
@@ -55,6 +70,12 @@ struct ChatPane: View {
         }.padding(.horizontal, 14).padding(.bottom, 10).frame(maxWidth: 800)
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .alert("Apple Intelligence is unavailable", isPresented: Binding(
+        get: { unavailable != nil }, set: { if !$0 { unavailable = nil } }
+      )) {
+        Button("Open Settings") { settings = true }
+        Button("Not Now", role: .cancel) {}
+      } message: { Text(unavailable ?? "") }
       .alert("Connect an AI service to send this", isPresented: $needsKey) {
         Button("Open Settings") { settings = true }
         Button("Not Now", role: .cancel) {}
@@ -79,12 +100,12 @@ struct ChatPane: View {
         titleVisibility: .visible, presenting: transfer
       ) { destination in
         Button("Share and Send") {
-          _ = space.enqueue(chat, provider: destination, confirmed: true)
+          _ = space.enqueue(chat, provider: destination.provider, confirmed: true, applying: destination.proposal)
         }
         Button("Cancel", role: .cancel) {}
       } message: { destination in
         Text(
-          "\(destination.name) at \(destination.address) will receive recent messages, your prompt, attachments, pictures and requested project files."
+          "\(destination.provider.name) at \(destination.provider.address) will receive recent messages, your prompt, attachments, pictures and requested project files."
         )
       }
       .photosPicker(
@@ -162,7 +183,7 @@ struct ChatPane: View {
   private static let ideas: [(title: String, draft: String, mode: Behavior)] = [
     ("Explain this project", "Explain this project", .ask),
     ("Add a button that…", "Add a button that ", .agent),
-    ("Help me fix a problem", "Help me fix this problem: ", .agent),
+    ("Fix My Error", "", .fix),
   ]
   var welcome: some View {
     ScrollView {
@@ -173,7 +194,7 @@ struct ChatPane: View {
         ForEach(Self.ideas, id: \.title) { idea in
           Button {
             chat.data.mode = idea.mode
-            chat.data.draft = idea.draft
+            if idea.mode != .fix { chat.data.draft = idea.draft }
             typing = true
           } label: {
             Label(idea.title, systemImage: idea.mode.symbol)
@@ -199,7 +220,7 @@ struct ChatPane: View {
                 }
               } label: {
                 Label(
-                  (block.events.count == 1 ? "1 step" : "\(block.events.count) steps") + " · "
+                  (block.events.count == 1 ? "1 event" : "\(block.events.count) events") + " · "
                     + Step.friendly(block.events.last ?? ""), systemImage: "list.bullet"
                 ).lineLimit(2)
               }
@@ -247,7 +268,7 @@ struct ChatPane: View {
             ForEach(pictures, id: \.self) { PictureThumbnail(url: space.pictureURL($0), side: 120) }
           }
         }
-        Text(verbatim: entry.text).textSelection(.enabled).padding(13).background(
+        Text(verbatim: entry.appliesTo == nil ? entry.text : "Apply Fix").textSelection(.enabled).padding(13).background(
           Color.accentColor.opacity(0.14), in: .rect(cornerRadius: 18))
       } else {
         AgentReply(source: entry.text).equatable().textSelection(.enabled)
@@ -269,6 +290,17 @@ struct ChatPane: View {
   }
   @ViewBuilder func actionButtons(_ entry: Entry) -> some View {
     if entry.role == "assistant" {
+      if space.canApply(entry, in: chat) {
+        Button("Apply Fix", systemImage: "wrench.and.screwdriver") {
+          submit(chat, applying: entry)
+        }
+      }
+      if entry.mode == .fix, entry.proposal?.isEmpty != false {
+        Button("Add Details", systemImage: "text.bubble") {
+          chat.data.mode = .fix
+          typing = true
+        }
+      }
       if entry.mode == .plan {
         Button("Build This Plan", systemImage: "hammer") {
           chat.data.mode = .agent
@@ -277,6 +309,9 @@ struct ChatPane: View {
         }.disabled(!chat.data.draft.isEmpty)
       }
       if let run = entry.run, space.history.contains(where: { $0.run == run }) {
+        if chat.data.entries.contains(where: { $0.run == run && $0.appliesTo != nil }) {
+          Button("Run Again", systemImage: "play.fill", action: play).disabled(space.running)
+        }
         Button("See Changes", systemImage: "doc.text.magnifyingglass") { review(run, false) }
         Button("Undo", systemImage: "arrow.uturn.backward") { review(run, true) }
           .disabled(space.running)
@@ -318,21 +353,25 @@ struct ChatPane: View {
     space.persist()
     typing = true
   }
-  func submit(_ target: Conversation) {
+  func submit(_ target: Conversation, applying proposal: Entry? = nil) {
     let value = target.data.provider ?? provider
+    if let mode = value.apple, let problem = AppleAgent.problem(mode) {
+      unavailable = problem
+      return
+    }
     if value.disconnected {
       needsKey = true
       return
     }
     if space.needsConsent(target, value) {
       if target === chat {
-        transfer = value
+        transfer = Transfer(provider: value, proposal: proposal)
       } else {
         space.error = "The new chat uses a different AI service. Check the message, then send it to confirm."
       }
       return
     }
-    if space.enqueue(target, provider: value) { follow = true }
+    if space.enqueue(target, provider: value, applying: proposal) { follow = true }
   }
   private var sendable: Bool {
     !chat.data.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -340,6 +379,24 @@ struct ChatPane: View {
   }
   private func addPictures(_ loads: [() async throws -> Data]) {
     let target = chat
+    if fixing {
+      guard !scanning else { return }
+      scanning = true
+      Task {
+        defer { scanning = false }
+        do {
+          for load in loads {
+            let text = try await Workspace.diagnosticText(load())
+            guard target.data.mode == .fix else { return }
+            target.data.draft += (target.data.draft.isEmpty ? "" : "\n") + text
+            space.persist()
+          }
+        } catch {
+          space.error = "Couldn't read the screenshot. Paste or type the error, or try another picture."
+        }
+      }
+      return
+    }
     Task {
       do {
         for load in loads { try await space.addPicture(load(), to: target) }
@@ -362,9 +419,9 @@ struct ChatPane: View {
     if space.persist(), let image = file.image { space.discardPictures([image]) }
   }
   func send() {
-    guard sendable else { return }
-    if let path = mention, space.files.contains(path) { attach(path) }
-    if let command = Behavior.command(in: chat.data.draft) {
+    guard sendable, !scanning else { return }
+    if !fixing, let path = mention, space.files.contains(path) { attach(path) }
+    if !fixing, let command = Behavior.command(in: chat.data.draft) {
       chat.data.mode = command.mode
       chat.data.draft = command.prompt
     }
@@ -387,12 +444,22 @@ struct ChatPane: View {
   }
   var composer: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if let mention {
+      if fixing {
+        HStack {
+          if scanning { ProgressView().controlSize(.small) }
+          Text(scanning ? "Reading screenshot…" : "Review the error text before sending. Screenshots stay on this device.")
+            .font(.footnote).foregroundStyle(.secondary)
+          Spacer()
+          Button("Screenshot", systemImage: "text.viewfinder") { photos = true }
+            .labelStyle(.iconOnly).frame(width: 44, height: 44).disabled(scanning)
+        }
+      }
+      if !fixing, let mention {
         ForEach(Array(matches(mention).prefix(4)), id: \.self) { path in
           Button(path, systemImage: "doc") { attach(path) }.lineLimit(1).frame(minHeight: 36)
         }
       }
-      if chat.data.draft.hasPrefix("/") {
+      if !fixing, chat.data.draft.hasPrefix("/") {
         ForEach(
           Behavior.allCases.filter { $0.command.hasPrefix(chat.data.draft.lowercased()) }, id: \.self
         ) { mode in
@@ -422,7 +489,7 @@ struct ChatPane: View {
           }
         }
       }
-      TextField("Describe what you want", text: $chat.data.draft, selection: $cursor, axis: .vertical)
+      TextField(fixing ? "Paste or type the compiler error" : "Describe what you want", text: $chat.data.draft, selection: $cursor, axis: .vertical)
         .focused($typing).lineLimit(1...7).textFieldStyle(.plain).padding(.horizontal, 4)
         // On a hardware keyboard, Enter sends and Shift-Enter adds a line at the cursor.
         // The on-screen Return key has no Shift version, so it keeps adding lines.
@@ -468,9 +535,11 @@ struct ChatPane: View {
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }.accessibilityLabel("What the AI should do: " + chat.data.mode.title)
-        if provider != Provider() {
+          .disabled(scanning)
+        if choices.count > 1 {
           Menu {
-            ForEach([Provider(), provider], id: \.address) { item in
+            ForEach(choices.indices, id: \.self) { index in
+              let item = choices[index]
               Toggle(
                 item.name,
                 isOn: Binding(
@@ -493,7 +562,7 @@ struct ChatPane: View {
         .labelStyle(.iconOnly).fontWeight(.semibold)
         .buttonStyle(.borderedProminent).buttonBorderShape(.circle).controlSize(.large)
         .keyboardShortcut(.return, modifiers: .command)
-        .disabled(!sendable)
+        .disabled(!sendable || scanning)
       }.dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }.padding(12).glassEffect(.regular, in: .rect(cornerRadius: 26))
   }

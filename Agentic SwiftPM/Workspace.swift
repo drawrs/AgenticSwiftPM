@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 
 @Observable final class Document: Identifiable {
   let path: String
@@ -201,6 +202,11 @@ final class Access {
       }
       if name == "read_file", let path = args["path"] {
         guard let value = try await disk.read(path) else { throw ToolError("File not found: \(path)") }
+        if mode == .fix {
+          var versions = current?.diagnosis ?? [:]
+          versions[path] = Data(SHA256.hash(data: Data(value.utf8)))
+          current?.diagnosis = versions
+        }
         note("Read " + path)
         return value
       }
@@ -215,6 +221,12 @@ final class Access {
         separator: "\n")
     }
     guard let path = args["path"] else { throw ToolError("Missing path.") }
+    if let task = current, task.appliesTo != nil, name != "read_file" {
+      guard task.diagnosis?[path] != nil else {
+        throw ToolError("Only edit files inspected for this fix.")
+      }
+      try await verifyDiagnosis(task)
+    }
     guard !blocked.contains(path) else { throw Issue("Conflict. Leave this file for the user.") }
     try await idle(path)
     if let doc = tabs.first(where: { $0.path == path }) {
@@ -231,6 +243,11 @@ final class Access {
     }
     if let doc = tabs.first(where: { $0.path == path }), doc.dirty || doc.saved != current {
       throw Issue("File changed. Refresh before continuing.")
+    }
+    if let task = self.current, task.appliesTo != nil, name != "read_file" {
+      guard let current, let expected = expectedVersion(task, path: path),
+        Data(SHA256.hash(data: Data(current.utf8))) == expected
+      else { throw Issue("File changed. Skip this fix and request a fresh explanation.") }
     }
     let text: String
     switch name {

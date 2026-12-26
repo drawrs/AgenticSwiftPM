@@ -67,10 +67,16 @@ struct Studio: View {
         }
     }
     .sheet(isPresented: $queue) {
-      QueueView(space: space) { id in
+      QueueView(space: space, provider: provider) { id in
         selected = id
         editing = false
       }
+    }
+    .onChange(of: space.limitPrompt, initial: true) { _, id in
+      if id != nil { queue = true }
+    }
+    .onChange(of: space.owner.data.provider ?? provider) { _, _ in
+      if space.limitPrompt != nil { queue = true }
     }
     .onChange(of: space.needsRecovery, initial: true) { _, value in if value { queue = true } }
     .onChange(of: space.id, initial: true) { _, _ in
@@ -79,7 +85,7 @@ struct Studio: View {
       undoing = false
       query = ""
       resolving = nil
-      queue = space.needsRecovery
+      queue = space.needsRecovery || space.limitPrompt != nil
     }
     .alert(
       "Something needs your attention",
@@ -341,7 +347,7 @@ struct Studio: View {
   var conversation: some View {
     ChatPane(
       space: space, chat: thread, provider: provider, settings: $settings, queue: $queue,
-      select: { selected = $0 }, review: { review($0, undo: $1) }
+      select: { selected = $0 }, review: { review($0, undo: $1) }, play: play
     ).id(thread.id)
   }
   @ViewBuilder var inspector: some View {

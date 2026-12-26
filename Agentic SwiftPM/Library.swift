@@ -25,11 +25,30 @@ struct RecentProject: Identifiable, Codable {
     else { return nil }
     return String(found.1)
   }
+  /// Whether this is where the recorded project is. iPadOS gives the app's own folder a new path
+  /// when the app is installed again, so a project in it is also known by its name.
+  func isAt(_ package: URL, home: URL = .documentsDirectory) -> Bool {
+    let here = package.standardizedFileURL.path
+    let old = URL(fileURLWithPath: path)
+    return here == path
+      || path.contains("/Containers/Data/Application/")
+        && old.deletingLastPathComponent().lastPathComponent == "Documents"
+        && here == home.appendingPathComponent(old.lastPathComponent).standardizedFileURL.path
+  }
   /// Swift Playground may replace the folder when it saves, which changes its fingerprint.
   func replaced(by package: URL) -> Bool {
-    app != nil && package.standardizedFileURL.path == path && app == Self.appID(package)
+    app != nil && isAt(package) && app == Self.appID(package)
   }
-  func resolve() throws -> (URL, Access) {
+  func resolve(home: URL = .documentsDirectory) throws -> (URL, Access) {
+    // A project in the app's own folder needs no saved permission. Records without an app ID
+    // were saved by an earlier version.
+    let own = home.appendingPathComponent(URL(fileURLWithPath: path).lastPathComponent)
+    if isAt(own, home: home),
+      FileManager.default.fileExists(atPath: own.appendingPathComponent("Package.swift").path),
+      app == nil || app == Self.appID(own)
+    {
+      return (own, Access(own))
+    }
     guard let grant else { throw Issue("Locate the project to renew access.") }
     var stale = false
     let url = try URL(

@@ -12,6 +12,10 @@ nonisolated struct Provider: Codable, Equatable {
   var custom = false
   var base = "https://api.openai.com/v1"
   var model = ""
+  static let firstRun = Provider(apple: .device)
+  static func savedOrDefault(_ data: Data?) -> Provider {
+    data.flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? firstRun
+  }
   static let flash = "deepseek-v4.1-flash"
   /// Optional so that settings saved by earlier versions still load.
   var apple: AppleMode?

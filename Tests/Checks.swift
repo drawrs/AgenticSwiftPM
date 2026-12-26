@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 import FoundationModels
 import ImageIO
@@ -68,6 +69,16 @@ import ImageIO
       from: Data(#"{"custom":false,"base":"https://api.openai.com/v1","model":""}"#.utf8))
     try require(old == Provider() && old.needsKey, "old settings still load")
     let device = Provider(apple: .device)
+    try require(Provider.savedOrDefault(nil) == device, "first launch selects Apple On-Device")
+    try require(Provider.savedOrDefault(try JSONEncoder().encode(old)) == old, "saved provider wins")
+    var retry = Request(chat: UUID(), prompt: "Fix", mode: .fix, provider: device, attachments: [])
+    let next = retry
+    try require(!retry.approveRetry(with: Provider(apple: .cloud)), "ordinary failures cannot switch to cloud")
+    retry.capacityExceeded = true
+    retry.turn = Data([1])
+    try require(retry.approveRetry(with: Provider(apple: .cloud)) && retry.provider.apple == .cloud &&
+      retry.id == next.id && retry.turn == nil && next.provider == device &&
+      !retry.approveRetry(with: Provider(apple: .cloud)), "cloud approval is scoped to one task and keeps the checkpoint ID")
     let cloud = Provider(apple: .cloud)
     try require(
       !device.needsKey && !cloud.needsKey && device.key().isEmpty && device.address != cloud.address,
@@ -78,6 +89,23 @@ import ImageIO
     try require(
       !space.needsConsent(chat, device) && space.needsConsent(chat, cloud),
       "only leaving the device asks for consent")
+
+    chat.data.provider = device
+    var paused = Request(chat: chat.id, prompt: "Explain", mode: .fix, provider: device,
+      capacityExceeded: true, attachments: [], started: true, failure: "Too large")
+    paused.turn = Data([1])
+    space.current = paused
+    space.waiting = [Request(chat: chat.id, prompt: "Next", mode: .ask, provider: device, attachments: [])]
+    try require(!space.prepareRetry(paused.id, with: cloud, problem: "Quota reached")
+      && space.current?.provider == device && space.current?.turn == paused.turn
+      && space.paused == "Quota reached", "quota failure keeps the local task and its progress")
+    try require(!space.prepareRetry(UUID(), with: cloud, problem: nil), "stale consent cannot switch another task")
+    try require(space.prepareRetry(paused.id, with: cloud, problem: nil), "approve one cloud retry")
+    let restored = Workspace(root, access: Access(root), storage: storage)
+    try restored.loadArchive()
+    try require(restored.current?.provider == cloud && restored.current?.id == paused.id
+      && restored.waiting.first?.provider == device && restored.owner.data.provider == device
+      && restored.needsRecovery, "after interruption only the approved task uses cloud")
 
     for definition in Client.tools + [Client.reviewTool] {
       _ = try AppleTool(definition) { _, _ in "" }
@@ -112,6 +140,118 @@ import ImageIO
         && (try calls.first?.arguments.value(String.self, forProperty: "path")) == "A.swift",
       "finished tool call can be saved and resumed")
   }
+  static func localBuild(_ root: URL, storage: URL) async throws {
+    let space = Workspace(root, access: Access(root), storage: storage)
+    try await space.load()
+    let build = Request(chat: space.chats[0].id, prompt: "Change hello to welcome", mode: .agent,
+      provider: .firstRun, attachments: [], started: true)
+    space.current = build
+    let permission = "Let's open ContentView.swift to start. Would you like me to read it?"
+    try require(build.asksToInspect(permission) && build.asksToInspect("May I open `MyApp.swift`?"),
+      "on-device Build recognizes project read prompts")
+    try require(!build.asksToInspect("Should I use red or blue?")
+      && !build.asksToInspect("May I read and share your files?")
+      && !build.asksToInspect("Would you like me to delete the file?"),
+      "Build keeps decisions and unrelated permissions visible")
+    for mode in [Behavior.ask, .plan, .review, .fix] {
+      let other = Request(chat: build.chat, prompt: "Inspect", mode: mode, provider: .firstRun, attachments: [])
+      try require(!other.asksToInspect(permission), "unchanged permission handling for " + mode.title)
+    }
+    var cloud = build
+    cloud.provider = Provider(apple: .cloud)
+    try require(!cloud.asksToInspect(permission), "cloud replies are unchanged")
+    let path = "ContentView.swift"
+    var turns = 0
+    let answer = try await space.finishAppleReply(build) { followUp in
+      turns += 1
+      if turns == 1 { return "Let's see what files are in your project. Do you want me to check now?" }
+      guard followUp?.contains(build.prompt) == true else { throw Issue("Lost original request") }
+      if turns == 2 {
+        _ = try await space.tool("list_files", [:], build.id)
+        return permission
+      }
+      _ = try await space.tool("read_file", ["path": path], build.id)
+      _ = try await space.tool("replace_text", ["path": path, "old": "hello", "new": "welcome"], build.id)
+      return "Changed the greeting."
+    }
+    try require(try await space.disk.read(path) == "welcome" && turns == 3 && answer == "Changed the greeting."
+      && space.current?.step == 2 && space.history.count == 1,
+      "inspection questions continue to a real project edit with one checkpoint")
+    space.current = nil
+    try await space.apply(space.preview(build.id))
+    try require(try await space.disk.read(path) == "hello", "continued Build can be undone")
+    space.current = build
+    do {
+      _ = try await space.finishAppleReply(build) { _ in permission }
+      throw Issue("repeated permission prompts did not stop")
+    } catch ModelCapacityError.stalledBuild {
+      try require(space.current?.step == 2, "stalled Build escalates before exhausting 32 steps")
+    }
+  }
+
+  static func limitRecovery(_ root: URL, storage: URL, port: String) async throws {
+    let space = Workspace(root, access: Access(root), storage: storage)
+    try await space.load()
+    let chat = space.chats[0]
+    let local = Provider.firstRun
+    let remote = Provider(custom: true, base: "http://127.0.0.1:" + port + "/v1", model: "echo")
+    let stopped = Request(chat: chat.id, prompt: "Continue the counter", mode: .agent,
+      provider: local, attachments: [], turn: Data([0xff]), readVersions: ["old": Data([1])],
+      step: 32, started: true, failure: "Task stopped at the 32 step limit.")
+    space.current = stopped
+    space.log.append(Entry(role: "user", text: stopped.prompt, run: stopped.id))
+    chat.data.lastAddress = local.address
+    try require(space.persist(), "save exhausted on-device task")
+    let restored = Workspace(root, access: Access(root), storage: storage)
+    try await restored.load()
+    try require(restored.limitPrompt == stopped.id && restored.current?.canOfferCloud == true,
+      "restored 32-step stop prompts for cloud without a context error")
+    var cloud = stopped
+    try require(cloud.approveRetry(with: Provider(apple: .cloud))
+      && cloud.step == 0 && cloud.readVersions == nil && cloud.turn == nil
+      && cloud.id == stopped.id && cloud.failure == nil, "PCC gets a clean attempt for the same run")
+    restored.owner.data.provider = remote
+    try require(restored.current?.provider == local, "changing the picker alone sends nothing")
+    restored.retry(stopped.id, with: remote)
+    await restored.job?.value
+    try require(restored.current == nil && restored.log.last?.text == stopped.prompt
+      && restored.log.last?.role == "assistant" && restored.log.last?.run == stopped.id
+      && restored.log.filter { $0.role == "user" }.count == 1,
+      "approved remote retry finishes the original task without replaying Apple state")
+    var exhausted = stopped
+    exhausted.provider = remote
+    exhausted.failure = "Task stopped at the 32 request limit."
+    restored.current = exhausted
+    try require(restored.current?.canOfferCloud == false, "remote limit does not suggest on-device escalation")
+    restored.resumeQueue()
+    await restored.job?.value
+    try require(restored.current == nil && restored.log.last?.text == stopped.prompt,
+      "same-provider retry starts with a fresh step budget")
+  }
+
+  static func screenshotTest() async throws {
+    let bitmap = CGContext(data: nil, width: 960, height: 140, bitsPerComponent: 8,
+      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    bitmap.setFillColor(gray: 1, alpha: 1)
+    bitmap.fill(CGRect(x: 0, y: 0, width: 960, height: 140))
+    func png() -> Data {
+      let bytes = NSMutableData()
+      let target = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil)!
+      CGImageDestinationAddImage(target, bitmap.makeImage()!, nil)
+      precondition(CGImageDestinationFinalize(target))
+      return bytes as Data
+    }
+    let empty = try? await Workspace.diagnosticText(png())
+    try require(empty == nil, "empty screenshots need another input")
+    let line = NSAttributedString(string: "Cannot find score in scope", attributes: [
+      NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 48, nil)
+    ])
+    bitmap.textPosition = CGPoint(x: 25, y: 50)
+    CTLineDraw(CTLineCreateWithAttributedString(line), bitmap)
+    let result = try await Workspace.diagnosticText(png())
+    try require(result.contains("score"), "read compiler text from a screenshot locally")
+  }
   static func main() async throws {
     try require(Change.diff("a\nb\nc", "a\nd\nc") == ["  Line 2", "- b", "+ d"], "net line diff")
     let fm = FileManager.default
@@ -132,6 +272,7 @@ import ImageIO
     func write(_ path: String, _ value: String) throws {
       try value.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
     }
+    try await screenshotTest()
     try write("ContentView.swift", "hello")
     try write("Secrets.swift", "forbidden")
     try write("private.pem", "forbidden")
@@ -163,9 +304,11 @@ import ImageIO
         == "manifest", "sibling unchanged")
     try await starters(in: tmp.appendingPathComponent("Starters"))
     if let port = CommandLine.arguments.dropFirst().first {
+      try await limitRecovery(root, storage: tmp.appendingPathComponent("Limits"), port: port)
       try await pictures(root, storage: tmp.appendingPathComponent("Pictures"), port: port)
     }
     try wording()
+    try await localBuild(root, storage: tmp.appendingPathComponent("LocalBuild"))
     try await apple(root, storage: tmp.appendingPathComponent("Apple"))
     let run = UUID()
     let path = "ContentView.swift"
@@ -290,7 +433,7 @@ import ImageIO
       ])
       try require(
         context.contains("v2") && context.contains("v1"), "live file and frozen selection")
-      for mode in [Behavior.ask, .plan, .review] {
+      for mode in [Behavior.ask, .plan, .fix, .review] {
         provider.model = "readonly"
         fork.data.mode = mode
         fork.data.draft = mode.rawValue
@@ -301,6 +444,46 @@ import ImageIO
         reopened.skip()
       }
       try require(try await disk.read(path) == "v2", "read-only leaves files intact")
+      provider.model = "diagnose"
+      fork.data.mode = .fix
+      fork.data.draft = "Cannot find score"
+      fork.data.attachments = [Attachment(path: "", image: "private.jpg")]
+      try require(!reopened.enqueue(fork, provider: provider), "reject raw screenshots in Fix My Error")
+      fork.data.attachments = []
+      try require(reopened.enqueue(fork, provider: provider), "send reviewed error")
+      await reopened.job?.value
+      guard let proposal = fork.data.entries.last, reopened.canApply(proposal, in: fork) else {
+        throw Issue("Expected a proposed fix")
+      }
+      try require(try await disk.read(path) == "v2", "diagnosis leaves code unchanged")
+      try write(path, "changed outside")
+      provider.model = "mock"
+      try require(reopened.enqueue(fork, provider: provider, applying: proposal), "apply approved")
+      await reopened.job?.value
+      try require(reopened.paused?.contains("fresh explanation") == true, "stale proposal pauses")
+      let attempt = fork.data.entries.last(where: { $0.role == "user" })!
+      let recheck = reopened.branch(fork, from: attempt)
+      try require(recheck.data.mode == .fix && recheck.data.draft == "Cannot find score",
+        "recheck starts with the original error in read-only mode")
+      reopened.deleteChat(recheck)
+      reopened.skip()
+      try write(path, "v2")
+      await reopened.refresh()
+      provider.model = "diagnose"
+      fork.data.draft = "Cannot find score"
+      _ = reopened.enqueue(fork, provider: provider)
+      await reopened.job?.value
+      let fresh = fork.data.entries.last!
+      provider.model = "mock"
+      fork.data.draft = "Unsent notes"
+      try require(reopened.enqueue(fork, provider: provider, applying: fresh)
+        && !reopened.enqueue(fork, provider: provider, applying: fresh), "ignore duplicate Apply Fix")
+      await reopened.job?.value
+      try require(try await disk.read(path) == "mock edit" && fork.data.draft == "Unsent notes"
+        && !reopened.canApply(fresh, in: fork), "approved fix applied once and draft kept")
+      try await reopened.apply(reopened.preview(reopened.runs[0]))
+      try require(try await disk.read(path) == "v2", "undo approved fix")
+      fork.data.mode = .review
       provider.model = "echo"
       reopened.foreground = false
       fork.data.draft = "First"
@@ -340,6 +523,19 @@ import ImageIO
       let record = library.recent.first { $0.id == before.id }!
       let found = try record.resolve().0.standardizedFileURL.path
       try require(found == saved.standardizedFileURL.path, "recent project reopens after a save: " + found)
+      // Installing the app again moves its Documents folder, so the saved path and grant are stale.
+      let elsewhere = "/var/mobile/Containers/Data/Application/OLD/Documents/Saved.swiftpm"
+      for app in [record.app, nil] {
+        let stale = RecentProject(
+          id: record.id, path: elsewhere, fingerprint: "old", grant: nil, child: nil, app: app)
+        try require(
+          try stale.resolve(home: tmp).0.lastPathComponent == "Saved.swiftpm",
+          "own project reopens after reinstall")
+      }
+      let other2 = RecentProject(
+        id: record.id, path: elsewhere, fingerprint: "old", grant: nil, child: nil,
+        app: "student.other")
+      try require((try? other2.resolve(home: tmp)) == nil, "another app with the same name is refused")
       let moved = tmp.appendingPathComponent("Renamed.swiftpm")
       try await library.close(second)
       try fm.moveItem(at: other, to: moved)

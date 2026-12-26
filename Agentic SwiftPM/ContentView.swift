@@ -19,9 +19,7 @@ struct ContentView: View {
   @State private var addKey = false
   @AppStorage("welcomed") private var welcomed = false
   @State private var provider =
-    (UserDefaults.standard.data(forKey: "provider").flatMap {
-      try? JSONDecoder().decode(Provider.self, from: $0)
-    }) ?? Provider()
+    Provider.savedOrDefault(UserDefaults.standard.data(forKey: "provider"))
   @Environment(\.scenePhase) var phase
   var projectRoot: some View {
     Group {
@@ -277,19 +275,19 @@ struct WelcomeView: View {
           "The AI changes your project, then explains how the code works. You can undo any change.")
         point(
           "paperplane", "Know what you share",
-          "Your messages and code go to an online AI service. Leave out your full name, address, school and passwords. AI can be wrong, so check what it says."
+          "Apple On-Device keeps your work here. Online services can receive messages and code. Leave out your full name, address, school and passwords. AI can be wrong, so check what it says."
         )
         point(
-          "key", "Connect an AI service",
-          "Add a key from your teacher, sign in to ChatGPT, or use Apple's AI. You can make and edit projects without one."
+          "apple.intelligence", "Start with Apple On-Device",
+          "On supported devices, Apple Intelligence works offline without a key. Choose another service in Settings or keep editing without AI."
         )
       }.padding(.horizontal, 32).frame(maxWidth: 560).frame(maxWidth: .infinity)
     }
     .safeAreaBar(edge: .bottom) {
       VStack(spacing: 10) {
-        Button { done(true) } label: { Text("Choose an AI Service").frame(maxWidth: .infinity) }
+        Button { done(false) } label: { Text("Get Started").frame(maxWidth: .infinity) }
           .buttonStyle(.glassProminent)
-        Button { done(false) } label: { Text("Do This Later").frame(maxWidth: .infinity) }
+        Button { done(true) } label: { Text("Choose an AI Service").frame(maxWidth: .infinity) }
           .buttonStyle(.glass)
       }.controlSize(.large).padding(.horizontal, 32).padding(.bottom, 20).frame(maxWidth: 480)
     }
@@ -390,9 +388,9 @@ struct SettingsView: View {
       Form {
         Section {
           Picker("AI service", selection: service) {
+            Text("Apple").tag(Service.apple)
             Text("OpenCode").tag(Service.go)
             Text("ChatGPT").tag(Service.chatgpt)
-            Text("Apple").tag(Service.apple)
             Text("Custom").tag(Service.custom)
           }.pickerStyle(.segmented)
         } header: {

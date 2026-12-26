@@ -163,7 +163,7 @@ nonisolated struct AppleAgent: LanguageModelSession.DynamicProfile {
     case let error as LanguageModelError:
       switch error {
       case .contextSizeExceeded:
-        text = "This is too much for the model to read at once. Start a new chat or ask about less."
+        return ModelCapacityError.context
       case .rateLimited: text = "Apple's model is busy. Wait a little, then try again."
       case .guardrailViolation, .refusal:
         text = "Apple's model won't help with that. Try asking a different way."
@@ -211,8 +211,67 @@ private final class AppleRun {
   var done = [History.Entry]()
 }
 
+enum ModelCapacityError: LocalizedError {
+  case context, stalledBuild
+
+  var errorDescription: String? {
+    switch self {
+    case .context: "This request is too large for the model. Try a shorter message or a new chat."
+    case .stalledBuild: "Apple On-Device kept asking to inspect files without making progress. Try another model or a smaller change."
+    }
+  }
+}
+
+extension Request {
+  var isLocalBuild: Bool { provider.staysOnDevice && mode == .agent }
+
+  static let buildInstructions = """
+    Build mode: the student has already authorized project inspection. Use list_files, search and
+    read_file directly. Never ask whether to open, read or check a project file. Use the results
+    to make the requested edits now. Keep going until the requested work is complete or blocked.
+    Ask only for a missing decision you cannot resolve by inspecting the project.
+    """
+
+  // Only intercept routine inspection prompts. Never answer a product decision or approve
+  // a proposed change through a generic "yes".
+  func asksToInspect(_ reply: String) -> Bool {
+    guard isLocalBuild else { return false }
+    let text = reply.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    let request = #"(?:would you like me to|do you want me to|shall i|should i|may i|can i|could i|is it (?:ok|okay) (?:for me )?to|i need (?:your )?permission to)\s+(?:go ahead and )?(?:read|open|inspect|check|list|search|look (?:at|through)|review)\b"#
+    guard let range = text.range(of: request, options: .regularExpression, range: nil, locale: nil)
+    else { return false }
+    let target = String(text[range.upperBound...])
+    guard !target.contains(" or "), !target.contains(" and "), !target.contains("\n"),
+      !target.contains("cloud"), !target.contains("send"), !target.contains("share")
+    else { return false }
+    return target.range(of: #"\b(?:files?|project|folder|code|contents|it|them|these|that|now)\b|\.swift\b"#,
+      options: .regularExpression) != nil || target == "?"
+  }
+}
+
 extension Workspace {
-  /// Runs a task as an agent: the session decides which tools to call and when it is done.
+  // Continue in the same session, so the model retains tool results and the original request.
+  func finishAppleReply(_ task: Request, respond: (String?) async throws -> String) async throws -> String {
+    var followUp: String?
+    var stalled = 0
+    while true {
+      try Task.checkCancellation()
+      let before = current?.step
+      let reply = try await respond(followUp)
+      try Task.checkCancellation()
+      guard task.asksToInspect(reply) else { return reply }
+      stalled = current?.step == before ? stalled + 1 : 0
+      guard stalled < 3 else { throw ModelCapacityError.stalledBuild }
+      while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
+      try appleStep()
+      followUp = """
+        Inspect the relevant project files directly using the tools. Continue the original Build
+        without asking for file access. Keep completed edits and finish the remaining work.
+        Original request: \(task.prompt)
+        """
+    }
+  }
+
   func runApple(_ task: Request, mode: AppleMode, messages: [JSON], tools: [JSON]) async throws {
     while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
     let model = try AppleAgent.model(mode)
@@ -227,8 +286,10 @@ extension Workspace {
         return try await self.appleCall(name, args, task: task, run: run, limit: budget / 2)
       }
     }
+    var instructions = messages.first?["content"] as? String ?? ""
+    if task.isLocalBuild { instructions += "\n" + Request.buildInstructions }
     var agent = AppleAgent(
-      model: model, instructions: messages.first?["content"] as? String ?? "", tools: offered,
+      model: model, instructions: instructions, tools: offered,
       budget: budget)
     if mode == .cloud, model.capabilities.contains(.reasoning),
       task.mode == .agent || task.mode == .plan
@@ -257,20 +318,24 @@ extension Workspace {
     }
     let session = LanguageModelSession(profile: agent, history: past)
 
-    activity = "Thinking…"
-    partial = ""
-    var reply = ""
-    do {
-      for try await snapshot in session.streamResponse(to: prompt) {
+    let reply = try await finishAppleReply(task) { followUp in
+      activity = "Thinking…"
+      partial = ""
+      let input = followUp.map { Prompt($0) } ?? prompt
+      var answer = ""
+      do {
+        for try await snapshot in session.streamResponse(to: input) {
+          try Task.checkCancellation()
+          answer = snapshot.content
+          // Local Build may need another turn. Only show its final answer.
+          if !task.isLocalBuild { partial = answer }
+        }
+      } catch {
         try Task.checkCancellation()
-        reply = snapshot.content
-        partial = reply
+        throw AppleAgent.explain(error)
       }
-    } catch {
-      try Task.checkCancellation()
-      throw AppleAgent.explain(error)
+      return answer
     }
-    try Task.checkCancellation()
     current?.turn = nil
     partial = ""
     guard !reply.isEmpty else { throw Issue("Model returned no response.") }
@@ -303,7 +368,9 @@ extension Workspace {
   private func appleStep() throws {
     try Task.checkCancellation()
     let step = current?.step ?? 0
-    guard step < 32 else { throw Issue("Task stopped at the 32 step limit.") }
+    guard step < Request.stepLimit else {
+      throw Issue("Task stopped at the \(Request.stepLimit) step limit.")
+    }
     current?.step = step + 1
     activity = "Applying tools…"
     // Never lose track of a write that has already been asked for.

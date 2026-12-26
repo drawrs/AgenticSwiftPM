@@ -1,9 +1,30 @@
 import Foundation
 import ImageIO
+import Vision
 import UniformTypeIdentifiers
 
 /// Pictures are kept as files beside the chat history, so the history itself stays small.
 extension Workspace {
+  // A diagnostic screenshot never enters the picture store or a provider request.
+  @concurrent nonisolated static func diagnosticText(_ data: Data) async throws -> String {
+    func recognize(_ level: VNRequestTextRecognitionLevel) throws -> String {
+      let request = VNRecognizeTextRequest()
+      request.recognitionLevel = level
+      request.usesLanguageCorrection = false
+      try VNImageRequestHandler(data: data, options: [:]).perform([request])
+      return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    // Some devices cannot load the accurate model. Both paths run locally.
+    let text: String
+    do { text = try recognize(.accurate) }
+    catch { text = try recognize(.fast) }
+    guard !text.isEmpty else {
+      throw Issue("No text found. Paste or type the error, or try a clearer screenshot.")
+    }
+    return text
+  }
+
   static let pictureLimit = 4
   private var pictureFolder: URL { archive.deletingPathExtension() }
   func pictureURL(_ name: String) -> URL { pictureFolder.appendingPathComponent(name) }

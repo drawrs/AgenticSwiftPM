@@ -60,15 +60,53 @@ import Security
 
   // MARK: Sign in
 
+  /// One trip through OpenAI's page. Its secrets are never reused.
+  private struct Attempt {
+    let state = ChatGPT.random()
+    let nonce = ChatGPT.random()
+    let verifier = ChatGPT.random()
+    var client: String?
+  }
+  private struct SpentCode: Error { let client: String }
+
   /// `browse` shows the page and returns when the browser is sent back to `returnScheme`.
   func signIn(callback: Callback, browse: (URL) async throws -> Void) async throws {
-    let verifier = Self.random()
-    let state = Self.random()
-    let nonce = Self.random()
+    var attempt = Attempt(client: saved.client)
+    var retried = false
+    var outcome: Result<Saved, Error>?
     defer { callback.stop() }
-    let redirect = try await callback.start(state: state)
-    try await browse(signInURL(redirect: redirect, state: state, nonce: nonce, verifier: verifier))
-    guard let answer = callback.answer else { throw CancellationError() }
+    // The code is exchanged while the page is still open, so a second try stays in the same
+    // browser session and doesn't ask for the password again.
+    let redirect = try await callback.start(state: attempt.state) { [self] answer in
+      do {
+        outcome = .success(try await exchange(answer, attempt, redirect: callback.address))
+      } catch let spent as SpentCode where !retried {
+        // OpenAI can refuse the first code after registering the app. The registration still
+        // counts, so ask once more with the client it issued.
+        retried = true
+        attempt = Attempt(client: spent.client)
+        callback.expect(attempt.state)
+        return signInURL(attempt, redirect: callback.address)
+      } catch is SpentCode {
+        outcome = .failure(Issue("ChatGPT didn't accept the sign-in (invalid_grant). Try again."))
+      } catch {
+        outcome = .failure(error)
+      }
+      return nil
+    }
+    do {
+      try await browse(signInURL(attempt, redirect: redirect))
+    } catch {
+      // Closing the page after the answer arrived changes nothing.
+      if outcome == nil { throw error }
+    }
+    guard let outcome else { throw CancellationError() }
+    try store(try outcome.get())
+  }
+
+  private func exchange(_ answer: [String: String], _ attempt: Attempt, redirect: String)
+    async throws -> Saved
+  {
     if let error = answer["error"] {
       throw Issue(
         error == "access_denied"
@@ -76,16 +114,22 @@ import Security
           : "ChatGPT couldn't sign you in (\(error)). Try again.")
     }
     guard let code = answer["code"],
-      let client = answer["client_id"] ?? saved.client, client.hasPrefix("oaiapp_")
+      let client = answer["client_id"] ?? attempt.client, client.hasPrefix("oaiapp_")
     else { throw Issue("ChatGPT didn't finish the sign-in. Try again.") }
 
-    let (json, _) = try await post([
+    let (json, status) = try await post([
       "grant_type": "authorization_code", "client_id": client, "code": code,
-      "code_verifier": verifier, "redirect_uri": redirect, "resource": Self.resource,
+      "code_verifier": attempt.verifier, "redirect_uri": redirect, "resource": Self.resource,
     ])
     guard let access = json["access_token"] as? String, let identity = json["id_token"] as? String
-    else { throw Issue("ChatGPT didn't accept the sign-in. Try again.") }
-    let person = try await verify(identity, client: client, nonce: nonce)
+    else {
+      let reason = Self.problem(json)
+      if reason == "invalid_grant" { throw SpentCode(client: client) }
+      throw Issue(
+        "ChatGPT didn't accept the sign-in (\(reason.isEmpty ? "error \(status)" : reason)). Try again."
+      )
+    }
+    let person = try await verify(identity, client: client, nonce: attempt.nonce)
     let scopes = (json["scope"] as? String ?? answer["scope"] ?? "").split(separator: " ")
     guard let refresh = json["refresh_token"] as? String, scopes.contains(Substring(Self.planScope))
     else {
@@ -98,19 +142,19 @@ import Security
     next.identity = identity
     next.email = person["email"] as? String
     next.expires = Self.expiry(json)
-    try store(next)
+    return next
   }
 
-  func signInURL(redirect: String, state: String, nonce: String, verifier: String) -> URL {
+  private func signInURL(_ attempt: Attempt, redirect: String) -> URL {
     var url = URLComponents(string: Self.issuer + "/api/accounts/authorize")!
-    let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URL
+    let challenge = Data(SHA256.hash(data: Data(attempt.verifier.utf8))).base64URL
     var fields = [
-      "client_id": saved.client ?? "dynamic_agent_client", "ext_agent_host_id": saved.host,
+      "client_id": attempt.client ?? "dynamic_agent_client", "ext_agent_host_id": saved.host,
       "response_type": "code", "redirect_uri": redirect, "resource": Self.resource,
       "scope": "openid profile email offline_access resource.invoke " + Self.planScope,
-      "state": state, "nonce": nonce, "code_challenge": challenge, "code_challenge_method": "S256",
+      "state": attempt.state, "nonce": attempt.nonce, "code_challenge": challenge, "code_challenge_method": "S256",
     ]
-    if saved.client == nil { fields["agent_name_hint"] = "Agentic SwiftPM" }
+    if attempt.client == nil { fields["agent_name_hint"] = "Agentic SwiftPM" }
     // A sign-in that ended returns to the same account.
     if let identity = saved.identity { fields["id_token_hint"] = identity }
     url.percentEncodedQuery = Self.form(fields)
@@ -168,8 +212,7 @@ import Security
     ])
     guard saved.refresh == old else { throw CancellationError() }
     guard let access = json["access_token"] as? String else {
-      let code =
-        json["error"] as? String ?? (json["error"] as? JSON)?["code"] as? String ?? ""
+      let code = Self.problem(json)
       let ended = [
         "invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
         "refresh_token_invalidated", "refresh_token_reused",
@@ -296,6 +339,9 @@ import Security
       $0.key + "=" + $0.value.addingPercentEncoding(withAllowedCharacters: plain)!
     }.joined(separator: "&")
   }
+  private static func problem(_ json: JSON) -> String {
+    json["error"] as? String ?? (json["error"] as? JSON)?["code"] as? String ?? ""
+  }
   private static func expiry(_ json: JSON) -> Date {
     Date().addingTimeInterval(json["expires_in"] as? Double ?? 3600)
   }
@@ -338,23 +384,34 @@ extension ChatGPT.Vault {
 /// Receives the browser's answer. OpenAI sends it to this device's own loopback address,
 /// so nothing else on the network can reach it.
 final class Callback {
-  private(set) var answer: [String: String]?
+  private var handle: (([String: String]) async -> URL?)?
+  private var work: Task<String, Never>?
   private var listener: NWListener?
   private var port: UInt16 = 0
   private var state = ""
 
-  func start(state: String) async throws -> String {
-    self.state = state
-    answer = nil
+  var address: String { "http://127.0.0.1:\(port)/auth/callback" }
+
+  /// `handle` gets the answer while the browser waits. It returns the page to show next,
+  /// or nil to go back to the app.
+  func start(state: String, handle: @escaping ([String: String]) async -> URL?) async throws
+    -> String
+  {
+    self.handle = handle
+    expect(state)
     for choice: UInt16 in [1455, 1457, 1459] {
       port = choice
-      if await listen() { return "http://127.0.0.1:\(port)/auth/callback" }
+      if await listen() { return address }
     }
     throw Issue("Couldn't start the sign-in. Close other apps that use ChatGPT and try again.")
   }
+  func expect(_ state: String) {
+    self.state = state
+    work = nil
+  }
   /// Leaving the app, for example to fetch a login code, can close the port.
   func resume() async {
-    guard listener != nil, answer == nil else { return }
+    guard listener != nil, work == nil else { return }
     for _ in 0..<5 {
       if await listen() { return }
       try? await Task.sleep(for: .milliseconds(200))
@@ -363,6 +420,8 @@ final class Callback {
   func stop() {
     listener?.cancel()
     listener = nil
+    work?.cancel()
+    handle = nil
   }
 
   private func listen() async -> Bool {
@@ -406,15 +465,16 @@ final class Callback {
       MainActor.assumeIsolated {
         let request = earlier + (data ?? Data())
         if let end = request.range(of: Data("\r\n\r\n".utf8)), let self {
-          let accepted = self.accept(String(decoding: request[..<end.lowerBound], as: UTF8.self))
-          let reply =
-            accepted
-            ? "302 Found\r\nLocation: \(ChatGPT.returnScheme)://signed-in" : "404 Not Found"
-          connection.send(
-            content: Data(
-              "HTTP/1.1 \(reply)\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-                .utf8),
-            completion: .contentProcessed { _ in connection.cancel() })
+          let work = self.accept(String(decoding: request[..<end.lowerBound], as: UTF8.self))
+          Task {
+            var reply = "404 Not Found"
+            if let work { reply = "302 Found\r\nLocation: " + (await work.value) }
+            connection.send(
+              content: Data(
+                "HTTP/1.1 \(reply)\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+                  .utf8),
+              completion: .contentProcessed { _ in connection.cancel() })
+          }
         } else if ended || error != nil || request.count > 65536 || self == nil {
           connection.cancel()
         } else {
@@ -424,12 +484,12 @@ final class Callback {
     }
   }
   /// Other pages could also call this address, so only this attempt's answer counts.
-  private func accept(_ request: String) -> Bool {
+  private func accept(_ request: String) -> Task<String, Never>? {
     let line = request.prefix { $0 != "\r\n" }.split(separator: " ")
     guard line.count == 3, line[0] == "GET",
       let url = URLComponents(string: "http://127.0.0.1" + line[1]), url.path == "/auth/callback",
       let query = url.percentEncodedQuery
-    else { return false }
+    else { return nil }
     var fields = [String: String]()
     // OpenAI writes the spaces in `scope` as plus signs.
     for item in URLComponents(
@@ -437,9 +497,15 @@ final class Callback {
     {
       fields[item.name] = item.value
     }
-    guard fields["state"] == state else { return false }
-    if answer == nil { answer = fields }
-    return true
+    guard fields["state"] == state, let handle else { return nil }
+    // A code works once, so a repeated request waits for the same result.
+    if let work { return work }
+    let answer = fields
+    let next = Task {
+      await handle(answer)?.absoluteString ?? ChatGPT.returnScheme + "://signed-in"
+    }
+    work = next
+    return next
   }
 }
 

@@ -142,7 +142,15 @@ class Mock(BaseHTTPRequestHandler):
                 "function": {"name": name, "arguments": json.dumps(args)}
             }]
 
-        if data["model"] == "readonly":
+        if data["model"] == "diagnose":
+            assert all(t["function"]["name"] in ("read_file", "search", "list_files") for t in data["tools"])
+            assert all(m["content"] is None or isinstance(m["content"], str) for m in data["messages"])
+            if last["role"] == "user":
+                assert last["content"] == "Cannot find score"
+                tool("read_file", path="ContentView.swift")
+            else:
+                msg["content"] = "Swift cannot find score.\n**Proposed fix:** Declare score."
+        elif data["model"] == "readonly":
             assert all(t["function"]["name"] in ("read_file", "search", "list_files", "review_changes") for t in data["tools"])
             tool("create_file", path="Bad.swift", text="bad")
         elif data["model"] == "picture":

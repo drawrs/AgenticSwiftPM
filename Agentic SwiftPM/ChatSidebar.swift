@@ -135,6 +135,7 @@ struct ChatSidebar: View {
 
 struct QueueView: View {
   let space: Workspace
+  let provider: Provider
   let select: (UUID) -> Void
   @Environment(\.dismiss) var dismiss
   @State private var discard = false
@@ -147,8 +148,30 @@ struct QueueView: View {
             if !space.conflicts.isEmpty {
               Text("Open History and check the unfinished edit before continuing.")
             }
-            Button("Try again") { space.resumeQueue() }.disabled(
-              !space.conflicts.isEmpty || space.running)
+            if let task = space.current, task.limitReached {
+              retryOptions(task)
+            }
+            if let task = space.current, task.appliesTo != nil || task.canOfferCloud,
+              let source = space.log.first(where: { $0.run == task.id && $0.role == "user" })
+            {
+              Button(task.appliesTo != nil ? "Review Error Again" : "Stay On-Device and Edit") {
+                guard space.current?.id == task.id else { return }
+                let copy = space.branch(space.owner, from: source)
+                if task.canOfferCloud { copy.data.provider = .firstRun }
+                space.skip()
+                select(copy.id)
+                dismiss()
+              }.disabled(space.running || !space.conflicts.isEmpty)
+              Text("Skip this attempt and edit the original request in a new chat. Completed changes stay in your project.")
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let task = space.current, task.limitReached {
+              Button("Retry with \(task.provider.name)") { space.resumeQueue() }
+                .disabled(!space.conflicts.isEmpty || space.running)
+            } else {
+              Button("Try again") { space.resumeQueue() }.disabled(
+                !space.conflicts.isEmpty || space.running)
+            }
             if space.current != nil {
               Button("Skip this one") { space.skip() }.disabled(
                 space.running || !space.conflicts.isEmpty)
@@ -186,6 +209,40 @@ struct QueueView: View {
         }
     }
   }
+  @ViewBuilder private func retryOptions(_ task: Request) -> some View {
+    if task.step >= Request.stepLimit {
+      Text("A retry starts with \(Request.stepLimit) new steps. Completed edits stay in your project.")
+    }
+    if space.history.contains(where: { $0.run == task.id }) {
+      Text("Check the edits in History before continuing.")
+    }
+    if task.canOfferCloud {
+      retryButton(task, with: Provider(apple: .cloud))
+    }
+    let selected = space.owner.data.provider ?? provider
+    if selected != task.provider && !(task.canOfferCloud && selected.apple == .cloud) {
+      retryButton(task, with: selected)
+    }
+    if provider != selected && provider != task.provider && !(task.canOfferCloud && provider.apple == .cloud) {
+      retryButton(task, with: provider)
+    }
+  }
+
+  @ViewBuilder private func retryButton(_ task: Request, with destination: Provider) -> some View {
+    if let problem = destination.apple.flatMap({ AppleAgent.problem($0) }) {
+      Text(problem).foregroundStyle(.secondary)
+    } else if destination.disconnected {
+      Text("Connect \(destination.name) in Settings to retry with it.").foregroundStyle(.secondary)
+    } else {
+      if !destination.staysOnDevice {
+        Text("\(destination.address) will receive this request, recent chat, attachments and requested files for this task only.")
+      }
+      Button(destination.apple == .cloud ? "Use Apple Cloud for This Task" : "Retry with \(destination.name)") {
+        space.retry(task.id, with: destination)
+      }.disabled(!space.conflicts.isEmpty || space.running)
+    }
+  }
+
   func row(_ task: Request) -> some View {
     Button {
       select(task.chat)
@@ -197,7 +254,7 @@ struct QueueView: View {
           .caption
         ).foregroundStyle(.secondary)
         if task.started {
-          Text("Step \(task.step+1) · \(space.history.filter{$0.run == task.id}.count) edits").font(
+          Text("Step \(min(task.step + 1, Request.stepLimit)) · \(space.history.filter{$0.run == task.id}.count) edits").font(
             .caption)
         }
       }
