@@ -296,6 +296,28 @@ extension Checks {
     try require(chat.data.entries.last?.planReply?.isFinished == true
       && chat.data.entries.last?.text == "1. Test the view.", "Responses stream yields a finished plan")
 
+    try "start".write(to: file, atomically: true, encoding: .utf8)
+    let batchStorage = storage.appendingPathComponent("Batch")
+    let before = Workspace(root, access: Access(root), storage: batchStorage)
+    try await before.load()
+    before.chats[0].data.draft = "Edit twice"
+    try require(
+      before.enqueue(before.chats[0], provider: Provider(chatgpt: "plan-batch")), "plan batch queued")
+    await before.job?.value
+    try require(
+      try String(contentsOf: file, encoding: .utf8) == "end"
+        && before.paused?.contains("limiting requests") == true && before.history.count == 2,
+      "ChatGPT edits in one reply run in order: " + (before.paused ?? "not paused"))
+    let after = Workspace(root, access: Access(root), storage: batchStorage)
+    try await after.load()
+    try require(after.needsRecovery, "interrupted ChatGPT task waits on relaunch")
+    after.resumeQueue()
+    await after.job?.value
+    try require(
+      after.log.last?.text == "Batch done" && after.paused == nil && after.history.count == 2
+        && after.log.filter { $0.role == "assistant" }.map(\.text) == ["Step 1 ✓", "Step 2 ✓", "Batch done"],
+      "resumed ChatGPT task returns every item unchanged: " + (after.paused ?? ""))
+
     func ask(_ model: String) async throws -> JSON {
       try await Client(provider: Provider(chatgpt: model), key: "", sessionID: "test").reply(
         [["role": "user", "content": "Hi"]], tools: Client.tools)

@@ -46,6 +46,9 @@ class Mock(BaseHTTPRequestHandler):
             return self.fail(401, {"detail": "expired"})
         if model == "plan-blocked":
             return self.fail(403, {"error": {"code": "subscription_sharing_user_not_eligible"}})
+        if model == "plan-batch" and len(data["input"]) > 11 and model not in self.dropped:
+            self.dropped.add(model)
+            return self.fail(429, {})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -73,6 +76,8 @@ class Mock(BaseHTTPRequestHandler):
 
         items = data["input"]
         last = items[-1]
+        if model == "plan-batch":
+            return self.batch(items, finish, say)
         if model == "interactive-plan":
             assert '"type":"questions"' in data["instructions"]
             return say(json.dumps({"type": "plan", "markdown": "1. Test the view."}))
@@ -103,6 +108,39 @@ class Mock(BaseHTTPRequestHandler):
             return call("replace_text", path="ContentView.swift", old=last["output"], new="plan edit")
         assert last["output"].startswith("Saved")
         say("Plan done")
+
+    def batch(self, items, finish, say):
+        """Two replies with two calls each. Both use the same call IDs, and every item must come back as sent."""
+        def turn(number, name, *calls):
+            return [
+                {"type": "reasoning", "id": "rs_%d" % number, "encrypted_content": "sealed/%d+=" % number,
+                 "summary": [], "status": None},
+                {"type": "message", "id": "msg_%d" % number, "role": "assistant", "phase": "commentary",
+                 "content": [{"type": "output_text", "text": "Step %d \u2713" % number, "annotations": []}]},
+            ] + [
+                {"type": "function_call", "id": "fc_%d%d" % (number, i), "call_id": "call_%d" % i, "name": name,
+                 "arguments": json.dumps(args, indent=1)} for i, args in enumerate(calls)
+            ]
+
+        def outputs(*texts):
+            return [{"type": "function_call_output", "call_id": "call_%d" % i, "output": text}
+                    for i, text in enumerate(texts)]
+
+        path = "ContentView.swift"
+        first = turn(1, "read_file", {"path": path}, {"path": "Package.swift"})
+        # The second edit only works after the first one.
+        second = turn(2, "replace_text", {"path": path, "old": "start", "new": "middle"},
+                      {"path": path, "old": "middle", "new": "end"})
+        assert items[0]["type"] == "additional_tools" and items[1]["role"] == "user"
+        sent = items[2:]
+        if not sent:
+            return finish(*first)
+        first_done = first + outputs("start", "manifest")
+        if len(sent) == len(first_done):
+            assert sent == first_done, sent
+            return finish(*second)
+        assert sent == first_done + second + outputs("Saved " + path, "Saved " + path), sent
+        say("Batch done")
 
     def fail(self, status, body):
         self.send_response(status)

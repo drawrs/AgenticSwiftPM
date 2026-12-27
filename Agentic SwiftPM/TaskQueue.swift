@@ -431,10 +431,10 @@ extension Workspace {
       }
       #endif
     }
-    if task.provider.takesKey {
+    if task.provider.apple == nil {
       return try await runRemote(task, messages: messages, tools: tools, send: send)
     }
-    // ChatGPT needs its own reply items back unchanged, so it doesn't use a session yet.
+    // Only the token benchmark gets here, to stand in for Apple's models.
     while true {
       let (answer, calls) = try await nextReply(task, messages: messages, tools: tools, send: send)
       guard !calls.isEmpty else { return }

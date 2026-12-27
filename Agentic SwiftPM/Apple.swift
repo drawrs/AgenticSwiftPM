@@ -213,6 +213,8 @@ final class ToolRun {
   /// Finished tool calls, saved with the task so it can carry on after an interruption. The
   /// session's own transcript only records a group of calls once all of them are done.
   var done = [History.Entry]()
+  /// Every reply with tool calls so far, as the service sent it.
+  var replies = [JSON]()
   /// The first problem that ends the task. Calls after it must not run.
   private(set) var failure: Error?
   private(set) var next = 0
@@ -240,6 +242,18 @@ final class ToolRun {
     } ?? unclaimed.firstIndex { $0 != nil } ?? next
     if unclaimed.indices.contains(place) { unclaimed[place] = nil }
     return place
+  }
+
+  /// ChatGPT needs its own items back unchanged, sealed reasoning included, and a session can't
+  /// hold those. Replies are matched by order, since a service may use a call ID again.
+  func restoring(_ messages: [JSON]) throws -> [JSON] {
+    var result = messages
+    let places = result.indices.filter { result[$0]["tool_calls"] != nil }
+    guard places.count == replies.count else { throw Issue("Could not continue this task. Try again.") }
+    for (place, reply) in zip(places, replies) {
+      if let output = reply["output"] { result[place]["output"] = output }
+    }
+    return result
   }
 
   func finish() { next += 1 }

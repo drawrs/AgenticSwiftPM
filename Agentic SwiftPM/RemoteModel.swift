@@ -176,10 +176,12 @@ extension Workspace {
     send: @escaping ([JSON]) async throws -> JSON
   ) async throws {
     let run = ToolRun(limit: nil)
+    run.replies = messages.filter { $0["tool_calls"] != nil }
     let model = RemoteModel { [weak self] model, history in
       guard let self else { throw CancellationError() }
       let (answer, calls) = try await nextReply(
-        task, messages: try model.messages(history), tools: tools, send: send)
+        task, messages: try run.restoring(model.messages(history)), tools: tools, send: send)
+      if !calls.isEmpty { run.replies.append(answer) }
       return .init(
         text: answer["content"] as? String ?? "",
         reasoning: answer["reasoning_content"] as? String ?? "", calls: calls)
