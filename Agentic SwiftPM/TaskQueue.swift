@@ -412,7 +412,7 @@ extension Workspace {
       messages.append(["role": "user", "content": content])
     }
     #if TOKEN_BENCHMARK
-    // Simulate Apple session turns with the same tool dispatcher, without invoking a model.
+    // Apple's models are replayed through the same session as web services, without running them.
     if task.isLocalBuild {
       messages[0]["content"] = (messages[0]["content"] as? String ?? "") + "\n" + Request.buildInstructions
     }
@@ -431,26 +431,7 @@ extension Workspace {
       }
       #endif
     }
-    if task.provider.apple == nil {
-      return try await runRemote(task, messages: messages, tools: tools, send: send)
-    }
-    // Only the token benchmark gets here, to stand in for Apple's models.
-    while true {
-      let (answer, calls) = try await nextReply(task, messages: messages, tools: tools, send: send)
-      guard !calls.isEmpty else { return }
-      messages.append(answer)
-      for call in calls {
-        try Task.checkCancellation()
-        let output: String
-        do { output = try await tool(call.name, call.args, task.id) } catch let error as ToolError {
-          note(error.localizedDescription)
-          output = "Error: " + error.localizedDescription
-        }
-        messages.append([
-          "role": "tool", "tool_call_id": call.id, "content": String(output.prefix(60000)),
-        ])
-      }
-    }
+    try await runRemote(task, messages: messages, tools: tools, send: send)
   }
 
   /// Gets one complete, checked reply. Saves the request first, so an interrupted task can carry on.

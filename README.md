@@ -96,6 +96,16 @@ The library remembers package access and verifies file identity. If a package mo
 
 The app keeps credentials in Keychain. For ChatGPT these are sign-in tokens, your email address and a random ID for this installation. Requests ask OpenAI not to store the reply. Project records, chats, drafts, queued prompts, pending requests, and checkpoint contents are stored locally in Application Support. Recent conversation messages, attachments and requested project contents go to the chosen provider. Switching providers requires consent before transferring previous context, except to Apple On-Device, which keeps everything on the iPad. Hidden files, common credential names, links and build directories are excluded. Ordinary source files can still contain sensitive text. Only attach material you intend to share. The AI is told to keep replies suitable for ages 12 to 18, but this is guidance to the model and not a content filter. Before using the app in a school, check the provider's minimum age, data terms and spending limits. Files must be UTF-8 text up to 1 MB each.
 
+## How AI services connect
+
+Every service runs in an Apple Foundation Models `LanguageModelSession`, with the same tools, queue, undo and recovery.
+
+- `Apple.swift` runs Apple's own models and defines the project tools. Calls from one reply run one at a time, in the order the model gave them.
+- `RemoteModel.swift` makes OpenCode Go, Advanced and ChatGPT available as a `LanguageModel`. It passes a reply to the session only once it is complete and checked. `Client` in `Provider.swift` sends the requests.
+- `Responses.swift` translates for ChatGPT, which needs its own reply items back unchanged. They are kept beside the session and saved with the task.
+
+An interrupted web service task is saved as Chat Completions messages, and an Apple task as session history.
+
 ## Verification
 
 For the offline token benchmark, run `bash Benchmarks/run.sh > /tmp/agentic-replay.csv`. See the [token efficiency audit](Benchmarks/README.md) for baseline results and measurement limits.
@@ -112,6 +122,7 @@ For device validation, repeat these checks with two disposable projects in both 
 6. Interrupt after a write, reopen, review the paused queue, and resume. Check for duplicate changes. Move the package and confirm that opening it from the launch screen keeps its history. Then copy it, delete the original, open the copy, and confirm the app offers to keep the history.
 7. In a disposable Tap Counter project, introduce a misspelled variable and run it. Try both pasted text and a screenshot in Fix My Error. Correct the preview and verify the explanation leaves the code untouched. Change the file externally and confirm Apply Fix pauses. Repeat with a fresh explanation, apply once, run the same package again, and undo. Check an unrelated edit survives.
 8. On an eligible iPad, try a request larger than the local context window. Decline cloud use, then repeat and approve it. Verify a queued local task stays local, including after relaunch. Check the unavailable and quota messages on a device where those conditions apply.
+9. Sign in with a paid ChatGPT plan. Run a Build with several edits, undo it, then stop another Build partway and choose **Try again**. The automated tests use a stand-in for ChatGPT, so only this checks the real service.
 
 
 ### Quiz walkthrough on iPad

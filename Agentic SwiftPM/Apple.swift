@@ -244,15 +244,14 @@ final class ToolRun {
     return place
   }
 
-  /// ChatGPT needs its own items back unchanged, sealed reasoning included, and a session can't
-  /// hold those. Replies are matched by order, since a service may use a call ID again.
+  /// Services get their own replies back exactly as they sent them. ChatGPT requires this for its
+  /// sealed reasoning, and a session would reformat the rest. Replies are matched by order, since
+  /// a service may use a call ID again.
   func restoring(_ messages: [JSON]) throws -> [JSON] {
     var result = messages
     let places = result.indices.filter { result[$0]["tool_calls"] != nil }
     guard places.count == replies.count else { throw Issue("Could not continue this task. Try again.") }
-    for (place, reply) in zip(places, replies) {
-      if let output = reply["output"] { result[place]["output"] = output }
-    }
+    for (place, reply) in zip(places, replies) { result[place] = reply }
     return result
   }
 
