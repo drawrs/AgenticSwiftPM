@@ -696,6 +696,104 @@ import SwiftUI
     try require(!restored.enqueue(target, provider: service), "missing plan cannot build a different plan")
   }
 
+  /// A session starts the calls of one reply together. They must still run in the model's order.
+  static func toolOrder(_ tmp: URL) async throws {
+    let root = tmp.appendingPathComponent("Order.swiftpm")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    for (path, text) in [("Package.swift", "manifest"), ("View.swift", "0")] {
+      try text.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
+    }
+    let space = Workspace(root, access: Access(root), storage: tmp)
+    try await space.load()
+    let task = Request(chat: space.chats[0].id, prompt: "Count", mode: .agent,
+      provider: Provider(custom: true, model: "script"), attachments: [], started: true)
+    func call(_ id: Int, _ name: String, _ args: [String: String]) -> JSON {
+      let data = try! JSONEncoder().encode(args)
+      return ["id": "c\(id)", "type": "function",
+        "function": ["name": name, "arguments": String(decoding: data, as: UTF8.self)]]
+    }
+    func edit(_ old: Int) -> JSON {
+      call(old, "replace_text", ["path": "View.swift", "old": "\(old)", "new": "\(old + 1)"])
+    }
+    func run(_ replies: [[JSON]]) async throws -> [[JSON]] {
+      var requests = [[JSON]]()
+      space.current = task
+      try await space.runRemote(task, messages: [
+        ["role": "system", "content": "Rules"], ["role": "user", "content": "Count"],
+      ], tools: Client.tools) { input in
+        requests.append(input)
+        let calls = requests.count <= replies.count ? replies[requests.count - 1] : []
+        return calls.isEmpty ? ["role": "assistant", "content": "Counted"]
+          : ["role": "assistant", "content": "Working", "reasoning_content": "why", "tool_calls": calls]
+      }
+      return requests
+    }
+    for _ in 0..<10 {
+      try "0".write(to: root.appendingPathComponent("View.swift"), atomically: true, encoding: .utf8)
+      await space.refresh()
+      let requests = try await run([[call(100, "read_file", ["path": "View.swift"])] + (0..<8).map(edit)])
+      guard try await space.disk.read("View.swift") == "8" else { throw Issue("edits ran out of order") }
+      let sent = requests[1]
+      guard sent.count == 12, sent[2]["content"] as? String == "Working",
+        sent[2]["reasoning_content"] as? String == "why",
+        (sent[2]["tool_calls"] as? [JSON])?.count == 9,
+        sent[3...].map({ $0["tool_call_id"] as? String }) == ["c100"] + (0..<8).map({ "c\($0)" }),
+        sent[4...].allSatisfy({ $0["content"] as? String == "Saved View.swift" })
+      else { throw Issue("reply changed on its way through the session") }
+    }
+    print("PASS edits in one reply run in order, ten times")
+    let missing = try await run([[call(1, "read_file", [:])]])
+    try require(missing[1].last?["content"] as? String == "Error: Missing path.",
+      "a missing argument is explained to the model")
+    space.blocked.insert("View.swift")
+    do {
+      _ = try await run([[
+        call(1, "read_file", ["path": "View.swift"]),
+        call(2, "create_file", ["path": "Never.swift", "text": "x"]),
+      ]])
+      throw Issue("ran past a conflict")
+    } catch {
+      try require(error.localizedDescription.hasPrefix("Conflict."), "the real problem is reported")
+    }
+    try require(try await space.disk.read("Never.swift") == nil, "nothing runs after a failed call")
+    let strange = try await run([[call(1, "run_shell", ["cmd": "ls"])]])
+    try require((strange[1][0]["content"] as? String)?.contains("Use only the listed tools") == true,
+      "an unknown tool is corrected")
+    do {
+      _ = try await run(Array(repeating: [call(1, "list_files", [:])], count: 40))
+      throw Issue("no limit")
+    } catch {
+      try require(error.localizedDescription.contains("32 step limit") && space.current?.step == 32,
+        "web services stop at the step limit")
+    }
+    space.current = nil
+  }
+
+  /// Interrupted tasks are saved as messages, so nothing may be lost on the way through a session.
+  static func messageHistory(_ tmp: URL) throws {
+    let file = tmp.appendingPathComponent("a.jpg")
+    let model = RemoteModel { _, _ in .init() }
+    let messages: [JSON] = [
+      ["role": "user", "content": "Hi"], ["role": "assistant", "content": "Hello"],
+      ["role": "user", "content": [
+        ["type": "text", "text": "Look"], ["type": "image_url", "image_url": ["url": "picture:a.jpg"]],
+      ] as [JSON]],
+      ["role": "assistant", "content": "Reading", "reasoning_content": "why", "tool_calls": [
+        ["id": "1", "type": "function", "function": ["name": "search", "arguments": #"{"query": "a \"b\" é"}"#]]
+          as JSON,
+      ]],
+      ["role": "tool", "tool_call_id": "1", "content": "found"],
+      ["role": "assistant", "content": "", "tool_calls": [
+        ["id": "2", "type": "function", "function": ["name": "list_files", "arguments": "{}"]] as JSON,
+      ]],
+      ["role": "tool", "tool_call_id": "2", "content": ""],
+    ]
+    var entries = try RemoteModel.history(messages) { _ in file }
+    entries.append(.prompt(.init(segments: [.text(.init(content: model.resumePrompt))])))
+    let back = try model.messages(History(entries: entries))
+    try require((back as NSArray).isEqual(to: messages), "messages survive a session unchanged")
+  }
+
   static func pairedBuild(_ tmp: URL, port: String) async throws {
     let root = tmp.appendingPathComponent("Pair.swiftpm")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -741,6 +839,8 @@ import SwiftUI
       try await selectedPlan(root, storage: tmp.appendingPathComponent("PlanSelection"), port: port)
       try await pairedBuild(tmp.appendingPathComponent("BatchChecks"), port: port)
     }
+    try await toolOrder(tmp.appendingPathComponent("OrderChecks"))
+    try messageHistory(tmp)
     try await versions(in: tmp.appendingPathComponent("VersionChecks"))
     try await runCopies(tmp.appendingPathComponent("Run Copies"))
     try await runFeedback(root, storage: tmp.appendingPathComponent("Feedback"))

@@ -30,12 +30,8 @@ extension Request {
 
 // Validate the whole reply before dispatching even the first write. Some Chat
 // Completions endpoints send an object instead of a JSON string for arguments.
-private struct ProjectCall {
-  let id: String
-  let name: String
-  let args: [String: String]
-
-  static func decode(_ answer: inout JSON) -> [ProjectCall]? {
+extension ProjectCall {
+  fileprivate static func decode(_ answer: inout JSON) -> [ProjectCall]? {
     guard let value = answer["tool_calls"], !(value is NSNull) else { return [] }
     guard var calls = value as? [JSON] else { return nil }
     var ids = Set<String>()
@@ -422,80 +418,23 @@ extension Workspace {
       return
     }
     #endif
-    var step = task.step
-    while step < Request.stepLimit {
-      try Task.checkCancellation()
-      while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
-      current?.step = step
-      current?.readVersions = seen.mapValues { Data(SHA256.hash(data: Data($0.utf8))) }
-      current?.turn = try JSONSerialization.data(withJSONObject: messages)
-      guard persist() else { throw Issue("Could not save request.") }
-      var attempts = 0
-      var answer: JSON
-      let calls: [ProjectCall]
-      var input = messages
-      while true {
-        while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
-        try Task.checkCancellation()
-        let departed = departures
-        activity = "Waiting for model · step \(step+1)"
-        partial = ""
-        do {
-          #if TOKEN_BENCHMARK
-          answer = try TokenReplay.reply(task.provider, input, tools)
-          #else
-          answer = try await client.reply(includingPictures(input), tools: tools) { bytes in
-            self.activity = "Receiving reply · \(max(1,bytes/1024)) KB"
-          }
-          #endif
-          guard let parsed = ProjectCall.decode(&answer) else {
-            guard attempts < 2 else {
-              throw Issue("The AI kept sending invalid tool calls. Try again or choose a different model.")
-            }
-            attempts += 1
-            note("Asking the AI to correct a tool call (\(attempts) of 2).")
-            // Keep previous tool results. Never send the malformed reply back to the API.
-            let instructions = messages[0]["content"] as? String ?? ""
-            input[0]["content"] = instructions + """
-              \nYour last reply had invalid tool calls. None from that reply ran. Use a unique ID per call and a JSON object with only the listed string arguments. If done, give your final answer without tool calls.
-              """
-            continue
-          }
-          calls = parsed
-          break
-        } catch
-          where (error is ReplyFailure || error is URLError)
-          && (!mayRun || departures != departed)
-        {
-          // Being suspended drops the connection. That doesn't use up a retry.
-          try Task.checkCancellation()
-          note("Connection lost while you were away. Trying again.")
-        } catch let failure as ReplyFailure {
-          try Task.checkCancellation()
-          guard attempts < 2 else { throw failure }
-          attempts += 1
-          note("Retry \(attempts) of 2 · \(failure.localizedDescription)")
-          try await Task.sleep(for: .seconds(attempts))
-        }
+    let send: ([JSON]) async throws -> JSON = { input in
+      #if TOKEN_BENCHMARK
+      try TokenReplay.reply(task.provider, input, tools)
+      #else
+      try await client.reply(try self.includingPictures(input), tools: tools) { bytes in
+        self.activity = "Receiving reply · \(max(1,bytes/1024)) KB"
       }
-      try Task.checkCancellation()
-      current?.turn = nil
-      partial = ""
+      #endif
+    }
+    if task.provider.takesKey {
+      return try await runRemote(task, messages: messages, tools: tools, send: send)
+    }
+    // ChatGPT needs its own reply items back unchanged, so it doesn't use a session yet.
+    while true {
+      let (answer, calls) = try await nextReply(task, messages: messages, tools: tools, send: send)
+      guard !calls.isEmpty else { return }
       messages.append(answer)
-      if let text = answer["content"] as? String, !text.isEmpty {
-        log.append(Entry(role: "assistant", text: text, run: task.id, mode: task.mode))
-      }
-      guard !calls.isEmpty else {
-        guard let text = answer["content"] as? String, !text.isEmpty else {
-          throw Issue("Model returned no response.")
-        }
-        return
-      }
-      activity = "Applying tools…"
-      step += 1
-      current?.step = step
-      // Never replay a turn containing an already dispatched write.
-      guard persist() else { throw Issue("Could not save task progress.") }
       for call in calls {
         try Task.checkCancellation()
         let output: String
@@ -508,6 +447,84 @@ extension Workspace {
         ])
       }
     }
-    throw Issue("Task stopped at the \(Request.stepLimit) step limit.")
+  }
+
+  /// Gets one complete, checked reply. Saves the request first, so an interrupted task can carry on.
+  func nextReply(
+    _ task: Request, messages: [JSON], tools: [JSON], send: ([JSON]) async throws -> JSON
+  ) async throws -> (JSON, [ProjectCall]) {
+    try Task.checkCancellation()
+    let step = current?.step ?? 0
+    guard step < Request.stepLimit else {
+      throw Issue("Task stopped at the \(Request.stepLimit) step limit.")
+    }
+    while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
+    current?.readVersions = seen.mapValues { Data(SHA256.hash(data: Data($0.utf8))) }
+    current?.turn = try JSONSerialization.data(withJSONObject: messages)
+    guard persist() else { throw Issue("Could not save request.") }
+    let offered = Set(tools.compactMap { ($0["function"] as? JSON)?["name"] as? String })
+    var attempts = 0
+    var answer: JSON
+    let calls: [ProjectCall]
+    var input = messages
+    while true {
+      while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
+      try Task.checkCancellation()
+      let departed = departures
+      activity = "Waiting for model · step \(step+1)"
+      partial = ""
+      do {
+        answer = try await send(input)
+        let parsed = ProjectCall.decode(&answer)
+        let known = parsed?.allSatisfy { offered.contains($0.name) } == true
+        if parsed != nil, !known, task.mode != .agent {
+          throw Issue("Read-only task rejected a write.")
+        }
+        guard let parsed, known else {
+          guard attempts < 2 else {
+            throw Issue("The AI kept sending invalid tool calls. Try again or choose a different model.")
+          }
+          attempts += 1
+          note("Asking the AI to correct a tool call (\(attempts) of 2).")
+          // Keep previous tool results. Never send the malformed reply back to the API.
+          let instructions = messages[0]["content"] as? String ?? ""
+          input[0]["content"] = instructions + """
+            \nYour last reply had invalid tool calls. None from that reply ran. Use only the listed tools, a unique ID per call and a JSON object with only the listed string arguments. If done, give your final answer without tool calls.
+            """
+          continue
+        }
+        calls = parsed
+        break
+      } catch
+        where (error is ReplyFailure || error is URLError)
+        && (!mayRun || departures != departed)
+      {
+        // Being suspended drops the connection. That doesn't use up a retry.
+        try Task.checkCancellation()
+        note("Connection lost while you were away. Trying again.")
+      } catch let failure as ReplyFailure {
+        try Task.checkCancellation()
+        guard attempts < 2 else { throw failure }
+        attempts += 1
+        note("Retry \(attempts) of 2 · \(failure.localizedDescription)")
+        try await Task.sleep(for: .seconds(attempts))
+      }
+    }
+    try Task.checkCancellation()
+    current?.turn = nil
+    partial = ""
+    let text = answer["content"] as? String ?? ""
+    if !text.isEmpty {
+      log.append(Entry(role: "assistant", text: text, run: task.id, mode: task.mode))
+    }
+    guard !calls.isEmpty else {
+      guard !text.isEmpty else { throw Issue("Model returned no response.") }
+      return (answer, [])
+    }
+    activity = "Applying tools…"
+    current?.step = step + 1
+    // Never replay a turn containing an already dispatched write.
+    guard persist() else { throw Issue("Could not save task progress.") }
+    return (answer, calls)
   }
 }

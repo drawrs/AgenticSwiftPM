@@ -35,8 +35,9 @@ nonisolated struct AppleTool: Tool {
 
   @concurrent func call(arguments: GeneratedContent) async throws -> String {
     var values = [String: String]()
+    // A web service can leave a field out. The project tool explains that, so the model can fix it.
     for field in fields {
-      values[field] = try arguments.value(String.self, forProperty: field)
+      values[field] = try? arguments.value(String.self, forProperty: field)
     }
     return try await run(name, values)
   }
@@ -204,11 +205,45 @@ nonisolated struct AppleAgent: LanguageModelSession.DynamicProfile {
 }
 
 /// State shared between a running session and its tool calls.
-private final class AppleRun {
-  var calling = false
+final class ToolRun {
+  /// The longest result an Apple model can take. Nil for web services, which have more room and
+  /// save their progress as messages instead of in `done`.
+  let limit: Int?
+  weak var session: LanguageModelSession?
   /// Finished tool calls, saved with the task so it can carry on after an interruption. The
   /// session's own transcript only records a group of calls once all of them are done.
   var done = [History.Entry]()
+  /// The first problem that ends the task. Calls after it must not run.
+  private(set) var failure: Error?
+  private(set) var next = 0
+  private var group: String?
+  private var unclaimed = [History.ToolCall?]()
+
+  init(limit: Int?) { self.limit = limit }
+
+  /// The session starts all calls of one reply together, in any order. This finds the place the
+  /// model gave a call, so edits that build on each other can run in turn.
+  func claim(_ name: String, _ args: [String: String]) -> Int {
+    let calls = session?.transcript.reversed().lazy.compactMap { entry -> History.ToolCalls? in
+      if case .toolCalls(let calls) = entry { calls } else { nil }
+    }.first
+    if let calls, calls.id != group {
+      group = calls.id
+      unclaimed = calls.map { $0 }
+      next = 0
+    }
+    // Every call takes exactly one place, even if its arguments can't be matched.
+    let place = unclaimed.firstIndex { call in
+      call?.toolName == name && args.allSatisfy { field, value in
+        (try? call?.arguments.value(String.self, forProperty: field)) == value
+      }
+    } ?? unclaimed.firstIndex { $0 != nil } ?? next
+    if unclaimed.indices.contains(place) { unclaimed[place] = nil }
+    return place
+  }
+
+  func finish() { next += 1 }
+  func fail(_ error: Error) { failure = failure ?? error }
 }
 
 enum ModelCapacityError: LocalizedError {
@@ -277,27 +312,26 @@ extension Workspace {
     while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
     let model = try AppleAgent.model(mode)
     let context = try await AppleAgent.contextSize(mode)
-    let run = AppleRun()
     // Roughly three characters fit in a token. Leave room for tools and the answer.
     let budget = context * 3 / 2
+    let run = ToolRun(limit: budget / 2)
 
-    let offered: [any Tool] = try tools.map { definition in
-      try AppleTool(definition) { [weak self] name, args in
-        guard let self else { throw CancellationError() }
-        return try await self.appleCall(name, args, task: task, run: run, limit: budget / 2)
-      }
-    }
     var instructions = messages.first?["content"] as? String ?? ""
     if task.isLocalBuild { instructions += "\n" + Request.buildInstructions }
     var agent = AppleAgent(
-      model: model, instructions: instructions, tools: offered,
+      model: model, instructions: instructions, tools: try sessionTools(tools, task: task, run: run),
       budget: budget)
     if mode == .cloud, model.capabilities.contains(.reasoning),
       task.mode == .agent || task.mode == .plan
     {
       agent.reasoning = .moderate
     }
-    agent.onCall = { [weak self] in try await self?.appleStep() }
+    agent.onCall = { [weak self] in
+      do { try await self?.appleStep() } catch {
+        await run.fail(error)
+        throw error
+      }
+    }
 
     run.done =
       task.turn.flatMap { try? JSONDecoder().decode(History.self, from: $0) }.map(Array.init) ?? []
@@ -319,6 +353,7 @@ extension Workspace {
       )
     }
     let session = LanguageModelSession(profile: agent, history: past)
+    run.session = session
 
     let reply = try await finishAppleReply(task) { followUp in
       activity = "Thinking…"
@@ -334,7 +369,7 @@ extension Workspace {
         }
       } catch {
         try Task.checkCancellation()
-        throw AppleAgent.explain(error)
+        throw AppleAgent.explain(run.failure ?? error)
       }
       return answer
     }
@@ -344,7 +379,7 @@ extension Workspace {
     log.append(Entry(role: "assistant", text: reply, run: task.id, mode: task.mode))
   }
 
-  private func applePrompt(_ message: JSON?, model: any LanguageModel) throws -> Prompt {
+  func applePrompt(_ message: JSON?, model: any LanguageModel) throws -> Prompt {
     guard let parts = message?["content"] as? [JSON] else {
       return Prompt(message?["content"] as? String ?? "")
     }
@@ -355,16 +390,20 @@ extension Workspace {
     }
     let text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
     let pictures = try parts.compactMap { ($0["image_url"] as? JSON)?["url"] as? String }.map {
-      let file = pictureURL(String($0.dropFirst("picture:".count)))
-      guard FileManager.default.fileExists(atPath: file.path) else {
-        throw Issue("A picture is missing. Skip this task and add the picture again.")
-      }
-      return file
+      try savedPicture(String($0.dropFirst("picture:".count)))
     }
     return Prompt {
       text
       for picture in pictures { FoundationModels.Attachment(imageURL: picture) }
     }
+  }
+
+  func savedPicture(_ name: String) throws -> URL {
+    let file = pictureURL(name)
+    guard FileManager.default.fileExists(atPath: file.path) else {
+      throw Issue("A picture is missing. Skip this task and add the picture again.")
+    }
+    return file
   }
 
   private func appleStep() throws {
@@ -379,19 +418,35 @@ extension Workspace {
     guard persist() else { throw Issue("Could not save task progress.") }
   }
 
-  private func appleCall(
-    _ name: String, _ args: [String: String], task: Request, run: AppleRun, limit: Int
+  /// The project tools for a session, run one at a time in the order the model asked for them.
+  func sessionTools(_ definitions: [JSON], task: Request, run: ToolRun) throws -> [any Tool] {
+    try definitions.map { definition in
+      try AppleTool(definition) { [weak self] name, args in
+        guard let self else { throw CancellationError() }
+        return try await self.sessionCall(name, args, task: task, run: run)
+      }
+    }
+  }
+
+  private func sessionCall(
+    _ name: String, _ args: [String: String], task: Request, run: ToolRun
   ) async throws -> String {
-    // One at a time, so two edits can't interleave.
-    while run.calling || !mayRun { try await Task.sleep(for: .milliseconds(100)) }
+    let place = run.claim(name, args)
+    while run.failure == nil, run.next != place || !mayRun {
+      try await Task.sleep(for: .milliseconds(20))
+    }
     try Task.checkCancellation()
-    run.calling = true
-    defer { run.calling = false }
+    guard run.failure == nil else { throw CancellationError() }
+    defer { run.finish() }
     let output: String
     do { output = try await tool(name, args, task.id) } catch let error as ToolError {
       note(error.localizedDescription)
       output = "Error: " + error.localizedDescription
+    } catch {
+      run.fail(error)
+      throw error
     }
+    guard let limit = run.limit else { return String(output.prefix(60000)) }
     let cap = min(60000, max(1000, limit))
     let result = output.count > cap ? output.prefix(cap) + "\n(cut off: too long to show)" : output
     run.done += try AppleAgent.record(name, args, result)

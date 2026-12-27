@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 xcrun swiftc -parse-as-library -default-isolation MainActor -D TOKEN_BENCHMARK \
-  "Agentic SwiftPM"/{Project,VersionStore,Versions,Provider,Workspace,PlanReply,Conversations,TaskQueue,Library,Recovery,Starters,Pictures,Apple,ChatGPT,Responses}.swift \
+  "Agentic SwiftPM"/{Project,VersionStore,Versions,Provider,Workspace,PlanReply,Conversations,TaskQueue,Library,Recovery,Starters,Pictures,Apple,RemoteModel,ChatGPT,Responses}.swift \
   Benchmarks/TokenReplay.swift -o "$work/replay"
 for run in 1 2; do
   "$work/replay" > "$work/$run.csv"
