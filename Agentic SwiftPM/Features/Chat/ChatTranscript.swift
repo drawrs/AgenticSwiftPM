@@ -49,7 +49,7 @@ struct ChatTranscript<Message: View>: View {
             }
           }
           if partial.contains(where: { !$0.isWhitespace }) {
-            Text(verbatim: partial).textSelection(.enabled)
+            AgentReply(source: partial).equatable().textSelection(.enabled)
           }
         }.padding(.top, 12).padding(.bottom, 16).chatColumn()
       }.defaultScrollAnchor(.bottom, for: .initialOffset)
