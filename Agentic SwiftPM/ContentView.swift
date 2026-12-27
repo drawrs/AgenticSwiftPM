@@ -356,6 +356,7 @@ struct SettingsView: View {
   @State private var works = false
   @State private var testing = false
   @State private var signingIn = false
+  @State private var scanning = false
   @State private var advanced: Bool
   private enum Service: Hashable { case go, chatgpt, apple, custom }
   private var service: Binding<Service> {
@@ -423,6 +424,7 @@ struct SettingsView: View {
                 key = (text.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
               }.buttonBorderShape(.capsule)
             }
+            Button("Scan QR Code", systemImage: "qrcode.viewfinder") { scanning = true }
           } header: {
             Text("AI key")
           } footer: {
@@ -467,6 +469,7 @@ struct SettingsView: View {
         }
         .onChange(of: key) { _, _ in result = "" }
         .onChange(of: provider.custom) { _, custom in if custom { advanced = true } }
+        .sheet(isPresented: $scanning) { KeyScanner { key = $0 } }
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

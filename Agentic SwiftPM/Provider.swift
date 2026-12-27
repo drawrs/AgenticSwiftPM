@@ -50,6 +50,14 @@ nonisolated struct Provider: Codable, Equatable {
     else { return "" }
     return String(decoding: data, as: UTF8.self)
   }
+  /// The key in a scanned QR code, or nil for other codes, such as web links and Wi-Fi details.
+  static func scannedKey(_ text: String) -> String? {
+    let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard (8...512).contains(key.count), key.utf8.allSatisfy({ (0x21...0x7E).contains($0) }),
+      key.range(of: "^[A-Za-z]+:", options: .regularExpression) == nil
+    else { return nil }
+    return key
+  }
   func store(_ key: String) throws {
     var q = query
     let status: OSStatus

@@ -770,6 +770,17 @@ import SwiftUI
   }
 
   /// Interrupted tasks are saved as messages, so nothing may be lost on the way through a session.
+  static func scannedKeys() throws {
+    try require(Provider.scannedKey(" sk-test_123.abc\n") == "sk-test_123.abc", "QR key is trimmed")
+    for text in [
+      "", "short", "https://example.com/key", "WIFI:S:School;T:WPA;P:password;;",
+      "mailto:a@example.com", "two words here", "sk-first-key\nsk-second-key",
+      String(repeating: "a", count: 513),
+    ] {
+      try require(Provider.scannedKey(text) == nil, "QR code without a key is refused")
+    }
+  }
+
   static func messageHistory(_ tmp: URL) throws {
     let file = tmp.appendingPathComponent("a.jpg")
     let model = RemoteModel { _, _ in .init() }
@@ -841,6 +852,7 @@ import SwiftUI
     }
     try await toolOrder(tmp.appendingPathComponent("OrderChecks"))
     try messageHistory(tmp)
+    try scannedKeys()
     try await versions(in: tmp.appendingPathComponent("VersionChecks"))
     try await runCopies(tmp.appendingPathComponent("Run Copies"))
     try await runFeedback(root, storage: tmp.appendingPathComponent("Feedback"))
