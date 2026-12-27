@@ -228,6 +228,8 @@ class Mock(BaseHTTPRequestHandler):
                 assert all(isinstance(m["content"], str) for m in data["messages"])
                 marked = any("(a picture was attached)" in m["content"] for m in data["messages"])
                 msg["content"] = "text only, marked %s" % marked
+        elif data["model"] == "earlier":
+            msg["content"] = "|".join(m["content"] for m in data["messages"][1:-1])
         elif data["model"] in ("echo", "drop-once"):
             msg["content"] = last["content"]
         elif data["model"] == "overwrite" and last["role"] == "user":

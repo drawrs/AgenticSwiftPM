@@ -384,11 +384,15 @@ extension Workspace {
           messages.append(["role": "user", "content": "Earlier planning decisions:\n" + decisions.suffix(6000)])
         }
       }
-      messages += recent.map {
+      messages += recent.map { entry in
         // Earlier pictures are not sent again.
-        let pictured = $0.attachments?.contains { $0.image != nil } == true
+        let pictured = entry.attachments?.contains { $0.image != nil } == true
+        // The note belongs to the request. The reply carries it only if the request was left out.
+        let noted = entry.role == "user" || !recent.contains { $0.role == "user" && $0.run == entry.run }
         return [
-          "role": $0.role, "content": $0.text + (pictured ? "\n(a picture was attached)" : ""),
+          "role": entry.role,
+          "content": entry.text + (pictured ? "\n(a picture was attached)" : "")
+            + (noted ? entry.undoNote : ""),
         ]
       }
       var prompt = requestText + (try await attachmentContext(task.attachments))

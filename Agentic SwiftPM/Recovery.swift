@@ -81,15 +81,22 @@ extension Workspace {
         try await disk.keep(path, run: recovery.id)
       }
     } catch {
-      await reconcileUndo()
+      await reconcileUndo(recovery.id, restored)
       throw Issue(
         error.localizedDescription
           + (restored.isEmpty ? "" : " Already restored: " + restored.joined(separator: ", ")))
     }
-    await reconcileUndo()
+    await reconcileUndo(recovery.id, restored)
   }
 
-  private func reconcileUndo() async {
+  private func reconcileUndo(_ run: UUID, _ restored: [String]) async {
+    // Copied chats share the project, so every chat that mentions this task needs to know.
+    for chat in chats where !restored.isEmpty {
+      for i in chat.data.entries.indices where chat.data.entries[i].run == run {
+        let earlier = chat.data.entries[i].undone ?? []
+        chat.data.entries[i].undone = Set(earlier + restored).sorted()
+      }
+    }
     history = await disk.changes()
     conflicts = Set(history.filter(\.pending).map(\.path))
     await refresh()

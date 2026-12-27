@@ -90,7 +90,7 @@ Each project's Git history stays in the app's Application Support folder on this
 
 ## Recovery and privacy
 
-Use **History** to inspect the files changed by an earlier task. **Undo changes** compares files and unsaved drafts with checkpoints. Choose how to resolve conflicts and confirm the complete list. Restoring can discard later edits or delete a file created by the selected task. Writes are coordinated per file. An external edit or I/O failure may interrupt recovery after some files have been restored. Keep independent backups.
+Use **History** to inspect the files changed by an earlier task. **Undo changes** compares files and unsaved drafts with checkpoints. Choose how to resolve conflicts and confirm the complete list. The next message in the chat tells the AI which changes were undone, so it doesn't add them back unless asked. Restoring can discard later edits or delete a file created by the selected task. Writes are coordinated per file. An external edit or I/O failure may interrupt recovery after some files have been restored. Keep independent backups.
 
 The library remembers package access and verifies file identity. If a package moves and the app doesn't recognize it, open it from its new location. When it has the same app ID as a project that can't be found, the app asks whether it is the same one. Choose **Yes, Keep My History** to reconnect its chats and history, or **Start Fresh** if it is a different project. Keep older history only when the package at the old path is the original. The legacy journal remains available during migration.
 

@@ -110,9 +110,19 @@ struct Entry: Identifiable, Codable {
   var proposal: [String: Data]?
   var appliesTo: UUID?
   var planID: UUID?
+  /// Files whose changes from this task the student took back with Undo.
+  var undone: [String]?
 
   var finishedPlan: Bool {
     role == "assistant" && mode == .plan && planReply?.isFinished == true
+  }
+
+  /// Tells the AI about an Undo. The chat on screen keeps the original text.
+  var undoNote: String {
+    guard let undone, !undone.isEmpty else { return "" }
+    return "\n(I later used Undo to take back this task's changes to "
+      + undone.joined(separator: ", ")
+      + ". They are no longer in the project. Don't add them again unless I ask for them.)"
   }
 }
 

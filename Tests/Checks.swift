@@ -141,6 +141,46 @@ import SwiftUI
         && (try calls.first?.arguments.value(String.self, forProperty: "path")) == "A.swift",
       "finished tool call can be saved and resumed")
   }
+  static func undoReachesAI(_ root: URL, storage: URL, provider: Provider) async throws {
+    let original = try String(contentsOf: root.appendingPathComponent("ContentView.swift"), encoding: .utf8)
+    let space = Workspace(root, access: Access(root), storage: storage)
+    try await space.load()
+    let chat = space.chats[0]
+    func send(_ text: String, _ model: String) async throws -> String {
+      var provider = provider
+      provider.model = model
+      chat.data.draft = text
+      try require(space.enqueue(chat, provider: provider), "queue " + text)
+      await space.job?.value
+      try require(space.paused == nil, space.paused ?? "")
+      return chat.data.entries.last?.text ?? ""
+    }
+    _ = try await send("Make it blue", "mock")
+    try require(try await send("Hi", "earlier") == "Make it blue|Done", "kept change has no undo note")
+    let copy = space.branch(chat, from: chat.data.entries.last!)
+    var keep = try await space.preview(space.runs[0])
+    let run = keep.id
+    try await space.apply(keep)
+    let note = "\n(I later used Undo to take back this task's changes to ContentView.swift."
+      + " They are no longer in the project. Don't add them again unless I ask for them.)"
+    let told = try await send("Add a list", "earlier")
+    try require(told == "Make it blue" + note + "|Done|Hi|Make it blue|Done", "undone change reported to AI once")
+    try require(
+      copy.data.entries.contains { $0.run == run && $0.undone == ["ContentView.swift"] }
+        && chat.data.entries.filter { $0.role == "user" }.map(\.text) == ["Make it blue", "Hi", "Add a list"],
+      "copied chat knows about undo, visible messages unchanged")
+    let reopened = Workspace(root, access: Access(root), storage: storage)
+    try reopened.loadArchive()
+    try require(reopened.chats.contains { $0.id == chat.id && $0.data.entries[0].undone == ["ContentView.swift"] },
+      "undo note survives relaunch")
+    // Choosing to keep the current file is not an undo.
+    _ = try await send("Make it red", "mock")
+    keep = try await space.preview(space.runs[0])
+    keep.files[0].restore = false
+    try await space.apply(keep)
+    try require(chat.data.entries.last?.undone == nil, "kept file is not reported as undone")
+    try original.write(to: root.appendingPathComponent("ContentView.swift"), atomically: true, encoding: .utf8)
+  }
   static func localBuild(_ root: URL, storage: URL) async throws {
     let space = Workspace(root, access: Access(root), storage: storage)
     try await space.load()
@@ -970,6 +1010,7 @@ import SwiftUI
       try require(reopened.log.last?.text == "Done", "tool result returned")
       try await reopened.apply(reopened.preview(reopened.runs[0]))
       try require(try await disk.read(path) == "edited externally", "agent edit undone")
+      try await undoReachesAI(root, storage: tmp.appendingPathComponent("UndoNote"), provider: provider)
       provider.model = "overwrite"
       chat.data.draft = "Rewrite the view"
       _ = reopened.enqueue(chat, provider: provider)
