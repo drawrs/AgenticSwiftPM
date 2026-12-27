@@ -54,6 +54,7 @@ struct ChatPane: View {
     return result.filter { $0.apple != nil } + result.filter { $0.apple == nil }
   }
   @State private var follow = true
+  @State private var position = ScrollPosition(edge: .bottom)
   @State private var picker = false
   @State private var needsKey = false
   @State private var fileSearch = ""
@@ -262,37 +263,54 @@ struct ChatPane: View {
               .font(.footnote).foregroundStyle(.secondary)
             }
           }
-          if mine && !space.partial.isEmpty {
+          if mine && space.partial.contains(where: { !$0.isWhitespace }) {
             Text(verbatim: space.partial).textSelection(.enabled)
           }
-          Color.clear.frame(height: 0).id("latest")
-        }.padding(.top, 12).chatColumn()
+        }.padding(.top, 12).padding(.bottom, 16).chatColumn()
       }.defaultScrollAnchor(.bottom, for: .initialOffset)
-        .onScrollGeometryChange(for: Bool.self) { geo in
-          geo.contentSize.height - geo.visibleRect.maxY < 80
-        } action: { _, near in
-          follow = near
-        }
-        .onChange(of: chat.data.entries.count) { _, _ in
-          if follow { reader.scrollTo("latest", anchor: .bottom) }
+        .defaultScrollAnchor(.top, for: .alignment)
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: TranscriptScroll.self) { geometry in
+          TranscriptScroll(geometry)
+        } action: { old, new in
+          // Targeting the bottom of a short transcript can double the navigation inset.
+          if new.overflow <= 0 {
+            follow = true
+          } else if follow && new.overflow > old.overflow && !new.atBottom {
+            position.scrollTo(edge: .bottom)
+          } else {
+            follow = new.nearBottom
+          }
         }
         .onChange(of: chat.pendingRun) { _, entry in
           if let entry { reader.scrollTo(entry, anchor: .bottom) }
-        }
-        .onChange(of: space.partial) { _, _ in
-          if mine && follow { reader.scrollTo("latest", anchor: .bottom) }
         }
         .overlay(alignment: .bottom) {
           if !follow {
             Button("Jump to latest", systemImage: "arrow.down") {
               follow = true
-              reader.scrollTo("latest", anchor: .bottom)
+              position.scrollTo(edge: .bottom)
             }
             .buttonStyle(.glass).padding(.bottom, 8)
           }
         }
     }
   }
+
+  private struct TranscriptScroll: Equatable {
+    let overflow: CGFloat
+    let atBottom: Bool
+    let nearBottom: Bool
+
+    init(_ geometry: ScrollGeometry) {
+      // The container already excludes the bars. Offset starts at minus the top inset.
+      overflow = geometry.containerSize.height > 0 ? geometry.contentSize.height - geometry.containerSize.height : 0
+      let remaining = overflow - (geometry.contentOffset.y + geometry.contentInsets.top)
+      atBottom = remaining <= 1
+      nearBottom = remaining < 80
+    }
+  }
+
   func message(_ entry: Entry) -> some View {
     VStack(alignment: entry.role == "user" ? .trailing : .leading, spacing: 8) {
       if entry.role == "user" {
