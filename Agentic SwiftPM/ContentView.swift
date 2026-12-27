@@ -267,7 +267,7 @@ struct WelcomeView: View {
   let done: (Bool) -> Void
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 28) {
+      VStack(alignment: .leading, spacing: 24) {
         Text("Make apps with AI").font(.largeTitle.bold()).frame(maxWidth: .infinity)
           .multilineTextAlignment(.center).padding(.top, 48)
         point(
@@ -281,20 +281,20 @@ struct WelcomeView: View {
           "apple.intelligence", "Start with Apple On-Device",
           "On supported devices, Apple Intelligence works offline without a key. Choose another service in Settings or keep editing without AI."
         )
-      }.padding(.horizontal, 32).frame(maxWidth: 560).frame(maxWidth: .infinity)
+      }.padding(.horizontal, 24).padding(.bottom).frame(maxWidth: 520).frame(maxWidth: .infinity)
     }
     .safeAreaBar(edge: .bottom) {
-      VStack(spacing: 10) {
+      VStack(spacing: 12) {
         Button { done(false) } label: { Text("Get Started").frame(maxWidth: .infinity) }
           .buttonStyle(.glassProminent)
         Button { done(true) } label: { Text("Choose an AI Service").frame(maxWidth: .infinity) }
           .buttonStyle(.glass)
-      }.controlSize(.large).padding(.horizontal, 32).padding(.bottom, 20).frame(maxWidth: 480)
+      }.controlSize(.large).padding(.horizontal, 24).padding(.vertical).frame(maxWidth: 520)
     }
     .interactiveDismissDisabled()
   }
   func point(_ symbol: String, _ title: String, _ text: String) -> some View {
-    HStack(alignment: .top, spacing: 18) {
+    HStack(alignment: .top, spacing: 16) {
       Image(systemName: symbol).font(.title).foregroundStyle(.tint).frame(width: 40)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {

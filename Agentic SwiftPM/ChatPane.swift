@@ -1,6 +1,12 @@
 import PhotosUI
 import SwiftUI
 
+private extension View {
+  func chatColumn() -> some View {
+    padding(.horizontal).frame(maxWidth: 800).frame(maxWidth: .infinity)
+  }
+}
+
 private struct Bubble: Identifiable {
   let message: Entry
   var events: [String] = []
@@ -82,7 +88,7 @@ struct ChatPane: View {
             .onDisappear { space.persist() }
           }
           composer
-        }.padding(.horizontal, 14).padding(.bottom, 10).frame(maxWidth: 800)
+        }.padding(.vertical, 8).chatColumn()
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .alert("Apple Intelligence is unavailable", isPresented: Binding(
@@ -201,7 +207,7 @@ struct ChatPane: View {
         Spacer()
         Button("Stop", systemImage: "stop.fill", role: .destructive) { space.job?.cancel() }
           .buttonStyle(.glass)
-      }.font(.subheadline).padding(.horizontal, 6)
+      }.font(.subheadline).padding(.horizontal, 4)
     }
   }
   private var progress: String {
@@ -237,7 +243,7 @@ struct ChatPane: View {
   var transcript: some View {
     ScrollViewReader { reader in
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 20) {
+        LazyVStack(alignment: .leading, spacing: 16) {
           ForEach(Bubble.group(chat.data.entries)) { block in
             if block.events.isEmpty {
               message(block.message)
@@ -259,9 +265,8 @@ struct ChatPane: View {
           if mine && !space.partial.isEmpty {
             Text(verbatim: space.partial).textSelection(.enabled)
           }
-          Color.clear.frame(height: 1).id("latest")
-        }.padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: 780).frame(
-          maxWidth: .infinity)
+          Color.clear.frame(height: 0).id("latest")
+        }.padding(.top, 12).chatColumn()
       }.defaultScrollAnchor(.bottom, for: .initialOffset)
         .onScrollGeometryChange(for: Bool.self) { geo in
           geo.contentSize.height - geo.visibleRect.maxY < 80
@@ -289,7 +294,7 @@ struct ChatPane: View {
     }
   }
   func message(_ entry: Entry) -> some View {
-    VStack(alignment: entry.role == "user" ? .trailing : .leading, spacing: 6) {
+    VStack(alignment: entry.role == "user" ? .trailing : .leading, spacing: 8) {
       if entry.role == "user" {
         ForEach(entry.attachments?.filter { $0.image == nil } ?? []) {
           Label($0.label, systemImage: "doc").font(.caption)
@@ -300,7 +305,7 @@ struct ChatPane: View {
             ForEach(pictures, id: \.self) { PictureThumbnail(url: space.pictureURL($0), side: 120) }
           }
         }
-        Text(verbatim: entry.appliesTo == nil ? entry.text : "Apply Fix").textSelection(.enabled).padding(13).background(
+        Text(verbatim: entry.appliesTo == nil ? entry.text : "Apply Fix").textSelection(.enabled).padding(12).background(
           Color.accentColor.opacity(0.14), in: .rect(cornerRadius: 18))
       } else {
         AgentReply(source: entry.text).equatable().textSelection(.enabled)
@@ -318,7 +323,7 @@ struct ChatPane: View {
     }.frame(maxWidth: .infinity, alignment: entry.role == "user" ? .trailing : .leading)
   }
   private var runCard: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 8) {
       Text("How did it go?").font(.headline)
       Button("It worked", systemImage: "hand.thumbsup") { chat.acknowledgeRun() }
       Button("I got an error", systemImage: "wrench.and.screwdriver") { prepare(.compilerError) }
@@ -511,7 +516,7 @@ struct ChatPane: View {
     cursor = TextSelection(insertionPoint: text.index(text.startIndex, offsetBy: offset))
   }
   var composer: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: 8) {
       if fixing {
         HStack {
           if scanning { ProgressView().controlSize(.small) }
@@ -524,17 +529,21 @@ struct ChatPane: View {
       }
       if !fixing, let mention {
         ForEach(Array(matches(mention).prefix(4)), id: \.self) { path in
-          Button(path, systemImage: "doc") { attach(path) }.lineLimit(1).frame(minHeight: 36)
+          Button { attach(path) } label: {
+            Label(path, systemImage: "doc").lineLimit(1).frame(minHeight: 44).contentShape(Rectangle())
+          }
         }
       }
       if !fixing, chat.data.draft.hasPrefix("/") {
         ForEach(
           Behavior.allCases.filter { $0.command.hasPrefix(chat.data.draft.lowercased()) }, id: \.self
         ) { mode in
-          Button(mode.command, systemImage: mode.symbol) {
+          Button {
             chat.data.mode = mode
             chat.data.draft = ""
-          }.frame(minHeight: 36)
+          } label: {
+            Label(mode.command, systemImage: mode.symbol).frame(minHeight: 44).contentShape(Rectangle())
+          }
         }
       }
       if !chat.data.attachments.isEmpty {
@@ -572,7 +581,7 @@ struct ChatPane: View {
         }
         // The system also ends editing on a hardware Return, so keep the cursor in the field.
         .onSubmit { typing = true }
-      HStack(spacing: 6) {
+      HStack(spacing: 8) {
         Menu {
           Button("Photo", systemImage: "photo") { photos = true }
           Button("Picture from Files", systemImage: "folder") { images = true }
@@ -599,7 +608,10 @@ struct ChatPane: View {
             }
           }
         } label: {
-          Label(chat.data.mode.title, systemImage: chat.data.mode.symbol).lineLimit(1).fixedSize()
+          ViewThatFits(in: .horizontal) {
+            Label(chat.data.mode.title, systemImage: chat.data.mode.symbol).fixedSize()
+            Image(systemName: chat.data.mode.symbol).frame(width: 44)
+          }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }.accessibilityLabel("What the AI should do: " + chat.data.mode.title)

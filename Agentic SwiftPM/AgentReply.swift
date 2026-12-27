@@ -19,7 +19,7 @@ private struct ReplyBlocks: View {
   var depth = 0
 
   var body: some View {
-    VStack(alignment: .leading, spacing: depth == 0 ? 10 : 5) {
+    VStack(alignment: .leading, spacing: depth == 0 ? 12 : 4) {
       ForEach(Array(parent.children.enumerated()), id: \.offset) { _, block in
         ReplyBlock(node: block, depth: depth)
       }
@@ -58,7 +58,7 @@ private struct ReplyBlock: View {
           ForEach(Array(table.body.rows.enumerated()), id: \.offset) { _, bodyRow in
             row(bodyRow)
           }
-        }.padding(10)
+        }.padding(12)
       }.background(.fill.quaternary, in: .rect(cornerRadius: 12))
     case is ThematicBreak:
       Divider()
@@ -78,9 +78,9 @@ private struct ReplyBlock: View {
   }
 
   func items(start: Int?) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
+    VStack(alignment: .leading, spacing: 8) {
       ForEach(Array(node.children.enumerated()), id: \.offset) { offset, item in
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
           if let check = (item as? ListItem)?.checkbox {
             SwiftUI.Image(systemName: check == .checked ? "checkmark.square.fill" : "square")
               .foregroundStyle(.secondary)
@@ -167,7 +167,7 @@ private struct ReplyCode: View {
         SwiftUI.Text(highlighted)
           .font(.footnote.monospaced()).fixedSize()
       }
-    }.padding(10).background(.fill.quaternary, in: .rect(cornerRadius: 12))
+    }.padding(12).background(.fill.quaternary, in: .rect(cornerRadius: 12))
   }
 }
 

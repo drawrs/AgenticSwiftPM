@@ -58,7 +58,7 @@ struct Studio: View {
       Group { if editing { editor } else { conversation } }
         // A narrow toolbar drops its center item, so the switch gets its own row there.
         .safeAreaBar(edge: .top) {
-          if compact { modePicker.padding(.horizontal, 16).padding(.bottom, 8) }
+          if compact { modePicker.padding(.horizontal).padding(.bottom, 8) }
         }
         .navigationTitle(space.title).navigationBarTitleDisplayMode(.inline)
         .toolbar { tools }
@@ -258,7 +258,7 @@ struct Studio: View {
             HStack(spacing: 0) {
               Button(name + (tab.dirty ? " •" : "")) { space.selected = tab }
                 .font(.subheadline.weight(tab === doc ? .semibold : .regular))
-                .frame(minHeight: 44).padding(.leading, 14)
+                .frame(minHeight: 44).padding(.leading, 16)
                 .accessibilityLabel(name + (tab.dirty ? ", not saved yet" : ""))
                 .accessibilityAddTraits(tab === doc ? .isSelected : [])
               Button("Close \(name)", systemImage: "xmark") {
@@ -269,7 +269,7 @@ struct Studio: View {
             .background(tab === doc ? AnyShapeStyle(.fill.secondary) : AnyShapeStyle(.clear), in: .capsule)
             .id(tab.id)
           }
-        }.buttonStyle(.plain).padding(.horizontal, 10)
+        }.buttonStyle(.plain).padding(.horizontal)
       }.onChange(of: doc.id) { _, id in reader.scrollTo(id) }
     }
   }
@@ -286,7 +286,7 @@ struct Studio: View {
         if doc.conflict { resolving = doc } else { perform { try await space.save(doc) } }
       }.keyboardShortcut("s")
     }.buttonStyle(.glass).controlSize(.large).font(.subheadline).lineLimit(1)
-      .padding(.horizontal, 14).padding(.vertical, 8)
+      .padding(.horizontal).padding(.vertical, 8)
   }
   func ask(_ doc: Document, explain: Bool) {
     guard let range = Range(doc.selection, in: doc.text), !range.isEmpty else { return }

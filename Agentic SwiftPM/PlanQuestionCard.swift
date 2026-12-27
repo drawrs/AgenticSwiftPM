@@ -15,23 +15,26 @@ struct PlanQuestionCard: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: 8) {
       HStack {
         Label("Question \(pending.step + 1) of \(items.count)", systemImage: "questionmark.bubble")
           .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
         Spacer()
         if pending.collapsed {
-          Button("Answer") { pending.collapsed = false }.buttonStyle(.bordered)
+          Button("Answer") { pending.collapsed = false }.buttonStyle(.bordered).controlSize(.large)
         } else {
-          Button("Collapse questions", systemImage: "chevron.down") {
+          Button {
             editing = false
             pending.collapsed = true
-          }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 36)
+          } label: {
+            Label("Collapse questions", systemImage: "chevron.down").labelStyle(.iconOnly)
+              .frame(width: 44, height: 44).contentShape(Rectangle())
+          }
         }
       }
       if !pending.collapsed {
         ScrollView {
-          VStack(alignment: .leading, spacing: 6) {
+          VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: question.prompt).font(.headline).fixedSize(horizontal: false, vertical: true)
               .accessibilityAddTraits(.isHeader).padding(.bottom, 4)
             ForEach(question.options) { option in
@@ -49,7 +52,7 @@ struct PlanQuestionCard: View {
             Button("Back") {
               editing = false
               pending.step -= 1
-            }.buttonStyle(.bordered)
+            }.buttonStyle(.bordered).controlSize(.large)
           }
           Spacer()
           if editing || composerFocused {
@@ -60,14 +63,14 @@ struct PlanQuestionCard: View {
         }
       }
     }
-    .padding(.horizontal, 14).padding(.vertical, 10)
+    .padding(.horizontal).padding(.vertical, 8)
     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
     .overlay(RoundedRectangle(cornerRadius: 20).stroke(.primary.opacity(0.12)))
   }
 
   private var nextButton: some View {
     Button(last ? "Submit" : "Next", action: advance)
-      .buttonStyle(.borderedProminent).disabled(!ready)
+      .buttonStyle(.borderedProminent).controlSize(.large).disabled(!ready)
   }
 
   private func advance() {
@@ -84,7 +87,7 @@ struct PlanQuestionCard: View {
       editing = false
       pending.answers[question.id] = .choice(option.id)
     } label: {
-      HStack(spacing: 10) {
+      HStack(spacing: 12) {
         radio(selected)
         VStack(alignment: .leading, spacing: 2) {
           Text(verbatim: option.label).fixedSize(horizontal: false, vertical: true)
@@ -94,7 +97,7 @@ struct PlanQuestionCard: View {
         }
         Spacer(minLength: 0)
       }
-      .padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 44)
+      .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44)
       .background(Color.accentColor.opacity(selected ? 0.11 : 0), in: RoundedRectangle(cornerRadius: 12))
       .contentShape(Rectangle())
     }
@@ -111,7 +114,7 @@ struct PlanQuestionCard: View {
     let id = question.id
     let selected: Bool
     if case .custom = pending.answers[id] { selected = true } else { selected = false }
-    return HStack(spacing: 10) {
+    return HStack(spacing: 12) {
       radio(selected)
       TextField("Type your own answer", text: Binding(
         get: {
@@ -127,7 +130,7 @@ struct PlanQuestionCard: View {
         if editing && !selected { pending.answers[id] = .custom("") }
       }
     }
-    .padding(.horizontal, 10).frame(minHeight: 44)
+    .padding(.horizontal, 12).frame(minHeight: 44)
     .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
   }
 }

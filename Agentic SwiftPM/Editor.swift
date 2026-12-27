@@ -13,7 +13,8 @@ struct Editor: UIViewRepresentable {
     v.font = Delegate.font
     v.isFindInteractionEnabled = true
     v.accessibilityLabel = "Code in " + doc.path
-    v.textContainerInset = UIEdgeInsets(top: 18, left: 14, bottom: 80, right: 14)
+    v.textContainer.lineFragmentPadding = 0
+    v.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
     v.autocapitalizationType = .none
     v.autocorrectionType = .no
     v.smartDashesType = .no

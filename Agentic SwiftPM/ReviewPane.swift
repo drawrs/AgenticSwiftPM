@@ -36,7 +36,7 @@ struct ReviewPane: View {
   @State private var files = false
   @State private var refresh = UUID()
   var body: some View {
-    VStack(spacing: 10) {
+    VStack(spacing: 12) {
       Picker("Inspect", selection: $files) {
         Text("Changes").tag(false)
         Text("Files").tag(true)
@@ -54,7 +54,7 @@ struct ReviewPane: View {
         Text(space.label(run)).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
         if let snapshot, snapshot.id == run {
           ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 16) {
               ForEach(snapshot.files.indices, id: \.self) { i in fileRow(snapshot.files[i], i) }
             }
           }.id(run)
@@ -81,7 +81,7 @@ struct ReviewPane: View {
           Button {
             run = id
           } label: {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
               Text(space.label(id)).fontWeight(.medium)
               let changes = space.history.filter { $0.run == id }
               let count = Set(changes.map(\.path)).count
@@ -91,10 +91,10 @@ struct ReviewPane: View {
               ).font(.caption).foregroundStyle(.secondary)
             }
           }
-        }.listStyle(.plain)
+        }.listStyle(.plain).contentMargins(.horizontal, 0, for: .scrollContent)
       }
       Spacer(minLength: 0)
-    }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }.padding(.horizontal).padding(.vertical, 12).frame(maxWidth: .infinity, maxHeight: .infinity)
       .onChange(of: run) { _, id in
         if id == nil { resolving = false }
         files = false
@@ -176,9 +176,9 @@ struct ReviewPane: View {
           failure = error.localizedDescription
         }
       }
-      Button("Open in Code") { edit(path) }
+      Button("Open in Code") { edit(path) }.buttonStyle(.bordered).controlSize(.large)
     } else {
-      List(space.files, id: \.self) { file in Button(file) { path = file } }.listStyle(.plain)
+      List(space.files, id: \.self) { file in Button(file) { path = file } }.listStyle(.plain).contentMargins(.horizontal, 0, for: .scrollContent)
     }
   }
 }
