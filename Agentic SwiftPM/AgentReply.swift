@@ -15,6 +15,7 @@ struct AgentReply: View, Equatable {
 }
 
 private struct ReplyBlocks: View {
+  @Environment(\.colorScheme) private var scheme
   let parent: any Markup
   var depth = 0
 
@@ -24,6 +25,7 @@ private struct ReplyBlocks: View {
         ReplyBlock(node: block, depth: depth)
       }
     }
+    .tint(scheme == .dark ? Color(red: 0.68, green: 0.73, blue: 1) : .accentColor)
   }
 }
 
@@ -45,9 +47,11 @@ private struct ReplyBlock: View {
       items(start: nil)
     case is BlockQuote:
       ReplyBlocks(parent: node, depth: depth + 1)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color(uiColor: .label).opacity(0.75))
         .padding(.leading, 12)
-        .overlay(alignment: .leading) { Capsule().fill(.tertiary).frame(width: 3) }
+        .overlay(alignment: .leading) {
+          Capsule().fill(Color(uiColor: .opaqueSeparator)).frame(width: 3)
+        }
     case let code as CodeBlock:
       ReplyCode(code: code.code, language: code.language)
     case let table as Markdown.Table:
@@ -59,7 +63,7 @@ private struct ReplyBlock: View {
             row(bodyRow)
           }
         }.padding(12)
-      }.background(.fill.quaternary, in: .rect(cornerRadius: 12))
+      }.background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 12))
     case is ThematicBreak:
       Divider()
     case let html as HTMLBlock:
@@ -83,10 +87,10 @@ private struct ReplyBlock: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           if let check = (item as? ListItem)?.checkbox {
             SwiftUI.Image(systemName: check == .checked ? "checkmark.square.fill" : "square")
-              .foregroundStyle(.secondary)
+              .foregroundStyle(Color(uiColor: .label).opacity(0.75))
           } else {
             SwiftUI.Text(start.map { "\($0 + offset)." } ?? (depth == 0 ? "•" : "◦"))
-              .foregroundStyle(.secondary).monospacedDigit().fixedSize()
+              .foregroundStyle(Color(uiColor: .label).opacity(0.75)).monospacedDigit().fixedSize()
           }
           ReplyBlocks(parent: item, depth: depth + 1)
         }
@@ -104,7 +108,8 @@ private struct ReplyBlock: View {
       result = AttributedString(code.code)
       style.insert(.code)
       result.font = Font.system(.subheadline, design: .monospaced)
-      result.backgroundColor = Color.primary.opacity(0.07)
+      result.foregroundColor = Color.primary
+      result.backgroundColor = Color(uiColor: .tertiarySystemFill)
     case is Strong: style.insert(.stronglyEmphasized)
     case is Emphasis: style.insert(.emphasized)
     case is Strikethrough: style.insert(.strikethrough)
@@ -119,6 +124,7 @@ private struct ReplyBlock: View {
       let url = URL(string: destination), let scheme = url.scheme?.lowercased(),
       ["https", "http"].contains(scheme), url.host != nil
     {
+      result.foregroundColor = nil
       result.link = url
     }
     return result
@@ -126,6 +132,7 @@ private struct ReplyBlock: View {
 }
 
 private struct ReplyCode: View {
+  @Environment(\.colorScheme) private var scheme
   let code: String
   let language: String?
   @State private var copied = false
@@ -133,18 +140,14 @@ private struct ReplyCode: View {
     let text = code.hasSuffix("\n") ? String(code.dropLast()) : code
     var result = AttributedString(text)
     guard language?.lowercased() == "swift", text.utf8.count < 60000 else { return result }
-    for match in Editor.Delegate.pattern.matches(
+    for match in SwiftHighlight.pattern.matches(
       in: text, range: NSRange(text.startIndex..., in: text))
     {
       guard let range = Range(match.range, in: text), let span = Range(range, in: result) else {
         continue
       }
       let first = text[range.lowerBound]
-      let color: Color =
-        first == "/"
-        ? .secondary
-        : first == "\"" ? .orange : first.isUppercase ? .teal : first.isNumber ? .blue : .purple
-      result[span].foregroundColor = color
+      result[span].foregroundColor = Color(uiColor: SwiftHighlight.color(for: first, scheme: scheme))
     }
     return result
   }
@@ -152,7 +155,7 @@ private struct ReplyCode: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
-        SwiftUI.Text(language ?? "Code").foregroundStyle(.secondary)
+        SwiftUI.Text(language ?? "Code").foregroundStyle(Color(uiColor: .label).opacity(0.75))
         Spacer()
         Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
           UIPasteboard.general.string = code
@@ -165,13 +168,13 @@ private struct ReplyCode: View {
       }.font(.caption)
       ScrollView(.horizontal) {
         SwiftUI.Text(highlighted)
-          .font(.footnote.monospaced()).fixedSize()
+          .font(.footnote.monospaced()).foregroundStyle(.primary).fixedSize()
       }
-    }.padding(12).background(.fill.quaternary, in: .rect(cornerRadius: 12))
+    }.padding(12).background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 12))
   }
 }
 
-#Preview("Agent reply") {
+private var replyPreview: some View {
   ScrollView {
     AgentReply(
       source: """
@@ -185,11 +188,22 @@ private struct ReplyCode: View {
         1. Start a new round.
         2. Check the score.
 
+        > See the [Swift guide](https://swift.org) for `Int`.
+
+        | Player | Score |
+        | --- | --- |
+        | CPU | `0` |
+
         ```swift
-        let score = 0
+        // Show the current score
+        let score: Int = 0
+        print("Score", score)
         ```
         """
     )
     .font(.subheadline).padding()
-  }.frame(width: 300).background(.fill.tertiary)
+  }.frame(width: 300).background(Color(uiColor: .systemBackground))
 }
+
+#Preview("Light reply") { replyPreview.preferredColorScheme(.light) }
+#Preview("Dark reply") { replyPreview.preferredColorScheme(.dark) }

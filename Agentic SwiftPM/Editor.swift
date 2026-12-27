@@ -1,6 +1,33 @@
 import SwiftUI
 import UIKit
 
+enum SwiftHighlight {
+  static let pattern = try! NSRegularExpression(
+    pattern:
+      #"(?s:/\*.*?\*/)|//[^\n]*|"(?:\\.|[^"\\])*"|\b(?:actor|func|var|let|struct|enum|case|class|import|private|public|internal|final|override|extension|protocol|return|some|any|if|else|switch|in|for|guard|while|try|throws|throw|catch|do|async|await|self|true|false|nil|init|static|typealias|where|as|is|mutating|inout|defer)\b|@\w+|\b[A-Z]\w*|\b\d+(?:\.\d+)?\b"#
+  )
+
+  static func color(for first: Character, scheme: ColorScheme) -> UIColor {
+    let dark = scheme == .dark
+    switch first {
+    case "/":
+      return UIColor(white: dark ? 0.72 : 0.38, alpha: 1)
+    case "\"":
+      return dark ? .systemOrange : UIColor(red: 0.70, green: 0.17, blue: 0.12, alpha: 1)
+    case _ where first.isUppercase:
+      return dark ? .systemTeal : UIColor(red: 0.01, green: 0.36, blue: 0.46, alpha: 1)
+    case _ where first.isNumber:
+      return dark
+        ? UIColor(red: 0.47, green: 0.73, blue: 1, alpha: 1)
+        : UIColor(red: 0.08, green: 0.32, blue: 0.72, alpha: 1)
+    default:
+      return dark
+        ? UIColor(red: 1, green: 0.53, blue: 0.78, alpha: 1)
+        : UIColor(red: 0.53, green: 0.13, blue: 0.66, alpha: 1)
+    }
+  }
+}
+
 struct Editor: UIViewRepresentable {
   let doc: Document
   let space: Workspace
@@ -29,15 +56,15 @@ struct Editor: UIViewRepresentable {
   }
   func updateUIView(_ v: UITextView, context: Context) {
     let delegate = context.coordinator
-    if v.text != doc.text && v.markedTextRange == nil {
+    let textChanged = v.text != doc.text && v.markedTextRange == nil
+    if textChanged {
       let range = doc.selection
       v.text = doc.text
       v.selectedRange =
         NSMaxRange(range) <= v.textStorage.length ? range : NSRange(location: 0, length: 0)
       v.scrollRangeToVisible(v.selectedRange)
-      delegate.color(v)
     }
-    if delegate.scheme != scheme || delegate.typeSize != typeSize {
+    if textChanged || delegate.scheme != scheme || delegate.typeSize != typeSize {
       delegate.scheme = scheme
       delegate.typeSize = typeSize
       delegate.color(v)
@@ -62,16 +89,12 @@ struct Editor: UIViewRepresentable {
   final class Delegate: NSObject, UITextViewDelegate {
     let doc: Document
     let space: Workspace
-    var scheme: ColorScheme?
+    var scheme: ColorScheme = .light
     var typeSize: DynamicTypeSize?
     static var font: UIFont {
       UIFontMetrics(forTextStyle: .body).scaledFont(
         for: .monospacedSystemFont(ofSize: 15, weight: .regular))
     }
-    static let pattern = try! NSRegularExpression(
-      pattern:
-        #"(?s:/\*.*?\*/)|//[^\n]*|"(?:\\.|[^"\\])*"|\b(?:actor|func|var|let|struct|enum|case|class|import|private|public|internal|final|override|extension|protocol|return|some|any|if|else|switch|in|for|guard|while|try|throws|throw|catch|do|async|await|self|true|false|nil|init|static|typealias|where|as|is|mutating|inout|defer)\b|@\w+|\b[A-Z]\w*|\b\d+(?:\.\d+)?\b"#
-    )
     init(_ doc: Document, _ space: Workspace) {
       self.doc = doc
       self.space = space
@@ -122,21 +145,9 @@ struct Editor: UIViewRepresentable {
       storage.setAttributes(attrs, range: all)
       if doc.path.hasSuffix(".swift") {
         let body = storage.string as NSString
-        for match in Self.pattern.matches(in: storage.string, range: all) {
+        for match in SwiftHighlight.pattern.matches(in: storage.string, range: all) {
           let first = body.substring(with: match.range).first!
-          let color: UIColor =
-            first == "/"
-            ? .secondaryLabel
-            : first == "\""
-              ? (scheme == .dark
-                ? .systemOrange : UIColor(red: 0.74, green: 0.18, blue: 0.13, alpha: 1))
-              : first.isUppercase
-                ? (scheme == .dark
-                  ? .systemTeal : UIColor(red: 0.01, green: 0.38, blue: 0.48, alpha: 1))
-                : first.isNumber
-                  ? .systemBlue
-                  : (scheme == .dark
-                    ? .systemPink : UIColor(red: 0.53, green: 0.13, blue: 0.66, alpha: 1))
+          let color = SwiftHighlight.color(for: first, scheme: scheme)
           storage.addAttribute(.foregroundColor, value: color, range: match.range)
         }
       }
