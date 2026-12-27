@@ -14,6 +14,8 @@ Open `Agentic SwiftPM.xcodeproj` in Xcode and run the Agentic SwiftPM scheme on 
 
    **OpenCode Go** uses `deepseek-v4.1-flash`. **Advanced** accepts a custom Chat Completions base URL and model ID. Remote endpoints require HTTPS. The client appends `/chat/completions` to the base URL. Type or paste the key, or choose **Scan QR Code** to read it from a code that contains only the key. A scanned key is checked and saved like a pasted one, and camera pictures are not saved. **Check Connection** tests the service without project data. Provider charges may apply.
 
+   **ChatGPT is hidden in current builds.** To show it, set `offersChatGPT` to `true` in `Provider.swift`. The rest of this section applies when it is shown.
+
    Choose **ChatGPT** to use your own ChatGPT account, with no key. **Sign In with ChatGPT** opens OpenAI's page in a private browser sheet; the app never sees your password. It needs a Go, Plus, Pro or Business plan and shares that plan's limits with ChatGPT. ChatGPT is for ages 13 and over, and under 18 needs a parent's permission. **Sign Out** removes the account from the device, so use it on a shared iPad.
 
    This uses OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) preview, which OpenAI offers without approval for open-source and locally hosted apps only. Its documentation does not mention iPad apps, so confirm with OpenAI before distributing the app. Paid or closed-source versions must apply to OpenAI first.
@@ -96,12 +98,29 @@ The library remembers package access and verifies file identity. If a package mo
 
 The app keeps credentials in Keychain. For ChatGPT these are sign-in tokens, your email address and a random ID for this installation. Requests ask OpenAI not to store the reply. Project records, chats, drafts, queued prompts, pending requests, and checkpoint contents are stored locally in Application Support. Recent conversation messages, attachments and requested project contents go to the chosen provider. Switching providers requires consent before transferring previous context, except to Apple On-Device, which keeps everything on the iPad. Hidden files, common credential names, links and build directories are excluded. Ordinary source files can still contain sensitive text. Only attach material you intend to share. The AI is told to keep replies suitable for ages 12 to 18, but this is guidance to the model and not a content filter. Before using the app in a school, check the provider's minimum age, data terms and spending limits. Files must be UTF-8 text up to 1 MB each.
 
+## Source layout
+
+The Xcode target follows the folders under `Agentic SwiftPM/`.
+
+| Folder | Responsibilities |
+| --- | --- |
+| `App/` | App entry point, window routing and background execution |
+| `Features/Launch/` | Project browser, welcome screen, new project flow and launch animation |
+| `Features/Studio/` | Workspace layout, editor, change review and version history |
+| `Features/Chat/` | Conversation sidebar, transcript, composer and plan questions |
+| `Features/Settings/` | Model selection, key scanning and ChatGPT sign-in views |
+| `Core/Projects/` | Package access, recent projects, starters and version storage |
+| `Core/Workspace/` | Editing state, conversations, task execution, recovery and undo |
+| `Core/Providers/` | Model adapters, network clients, credentials and sign-in |
+
+Both command-line runners compile `Core/*/*.swift` on macOS. Place shared logic directly in a Core subfolder and keep iPad-specific views in Features. The test runner picks up `Tests/*Checks.swift`. Add related checks in an extension of `Checks` and call them from the runner in `Tests/Checks.swift`.
+
 ## How AI services connect
 
 Every service runs in an Apple Foundation Models `LanguageModelSession`, with the same tools, queue, undo and recovery.
 
-- `Apple.swift` runs Apple's own models and defines the project tools. Calls from one reply run one at a time, in the order the model gave them.
-- `RemoteModel.swift` makes OpenCode Go, Advanced and ChatGPT available as a `LanguageModel`. It passes a reply to the session only once it is complete and checked. `Client` in `Provider.swift` sends the requests.
+- `AppleAgent.swift` defines the Apple model profile and tools. `AppleSession.swift` runs the session. Calls from one reply run one at a time, in the order the model gave them.
+- `RemoteModel.swift` makes OpenCode Go, Advanced and ChatGPT available as a `LanguageModel`. It passes a reply to the session only once it is complete and checked. `Client` in `Client.swift` sends the requests.
 - `Responses.swift` translates for ChatGPT, which needs its own reply items back unchanged. They are kept beside the session and saved with the task.
 
 An interrupted web service task is saved as Chat Completions messages, and an Apple task as session history.

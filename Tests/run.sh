@@ -3,7 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$work"' EXIT
-xcrun swiftc -parse-as-library -default-isolation MainActor "Agentic SwiftPM"/{Project,VersionStore,Versions,Provider,Workspace,PlanReply,Conversations,TaskQueue,Library,Recovery,Starters,Pictures,Apple,RemoteModel,ChatGPT,Responses}.swift Tests/{Checks,ChatGPTChecks}.swift -o "$work/checks"
+xcrun swiftc -parse-as-library -default-isolation MainActor \
+  "Agentic SwiftPM"/Core/*/*.swift \
+  Tests/*Checks.swift -o "$work/checks"
 # The parts share nothing, so each gets its own server and they run together.
 part() {
   python3 Tests/Mock.py "$work/port-$1" &

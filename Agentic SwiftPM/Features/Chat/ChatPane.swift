@@ -1,28 +1,9 @@
 import PhotosUI
 import SwiftUI
 
-private extension View {
+extension View {
   func chatColumn() -> some View {
     padding(.horizontal).frame(maxWidth: 800).frame(maxWidth: .infinity)
-  }
-}
-
-private struct Bubble: Identifiable {
-  let message: Entry
-  var events: [String] = []
-  var id: UUID { message.id }
-  static func group(_ entries: [Entry]) -> [Bubble] {
-    var result: [Bubble] = []
-    for entry in entries {
-      if entry.role == "event", let last = result.last, last.message.role == "event",
-        last.message.run == entry.run
-      {
-        result[result.count - 1].events.append(entry.text)
-      } else {
-        result.append(Bubble(message: entry, events: entry.role == "event" ? [entry.text] : []))
-      }
-    }
-    return result
   }
 }
 
@@ -72,7 +53,15 @@ struct ChatPane: View {
     return token.first == "@" ? String(token.dropFirst()) : nil
   }
   var body: some View {
-    Group { if chat.data.entries.isEmpty && !mine { welcome } else { transcript } }
+    Group {
+      if chat.data.entries.isEmpty && !mine {
+        welcome
+      } else {
+        ChatTranscript(
+          chat: chat, partial: mine ? space.partial : "", follow: $follow, position: $position,
+          message: message)
+      }
+    }
       .safeAreaBar(edge: .bottom) {
         VStack(spacing: 8) {
           status
@@ -102,7 +91,10 @@ struct ChatPane: View {
         Button("Open Settings") { settings = true }
         Button("Not Now", role: .cancel) {}
       } message: {
-        Text("Your message is saved here. Add a key or sign in to ChatGPT to send it. You can keep editing code without either.")
+        Text(
+          Provider.offersChatGPT
+            ? "Your message is saved here. Add a key or sign in to ChatGPT to send it. You can keep editing code without either."
+            : "Your message is saved here. Add a key to send it. You can keep editing code without one.")
       }
       .task(id: chat.data.draft) {
         do {
@@ -240,75 +232,6 @@ struct ChatPane: View {
         }
       }.padding().frame(maxWidth: 400).frame(maxWidth: .infinity)
     }.defaultScrollAnchor(.center, for: .alignment)
-  }
-  var transcript: some View {
-    ScrollViewReader { reader in
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 16) {
-          ForEach(Bubble.group(chat.data.entries)) { block in
-            if block.events.isEmpty {
-              message(block.message)
-            } else {
-              DisclosureGroup {
-                ForEach(block.events.indices, id: \.self) { i in
-                  Text(Step.friendly(block.events[i])).frame(maxWidth: .infinity, alignment: .leading).padding(
-                    .vertical, 2)
-                }
-              } label: {
-                Label(
-                  (block.events.count == 1 ? "1 event" : "\(block.events.count) events") + " · "
-                    + Step.friendly(block.events.last ?? ""), systemImage: "list.bullet"
-                ).lineLimit(2)
-              }
-              .font(.footnote).foregroundStyle(.secondary)
-            }
-          }
-          if mine && space.partial.contains(where: { !$0.isWhitespace }) {
-            Text(verbatim: space.partial).textSelection(.enabled)
-          }
-        }.padding(.top, 12).padding(.bottom, 16).chatColumn()
-      }.defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.top, for: .alignment)
-        .scrollPosition($position)
-        .onScrollGeometryChange(for: TranscriptScroll.self) { geometry in
-          TranscriptScroll(geometry)
-        } action: { old, new in
-          // Targeting the bottom of a short transcript can double the navigation inset.
-          if new.overflow <= 0 {
-            follow = true
-          } else if follow && new.overflow > old.overflow && !new.atBottom {
-            position.scrollTo(edge: .bottom)
-          } else {
-            follow = new.nearBottom
-          }
-        }
-        .onChange(of: chat.pendingRun) { _, entry in
-          if let entry { reader.scrollTo(entry, anchor: .bottom) }
-        }
-        .overlay(alignment: .bottom) {
-          if !follow {
-            Button("Jump to latest", systemImage: "arrow.down") {
-              follow = true
-              position.scrollTo(edge: .bottom)
-            }
-            .buttonStyle(.glass).padding(.bottom, 8)
-          }
-        }
-    }
-  }
-
-  private struct TranscriptScroll: Equatable {
-    let overflow: CGFloat
-    let atBottom: Bool
-    let nearBottom: Bool
-
-    init(_ geometry: ScrollGeometry) {
-      // The container already excludes the bars. Offset starts at minus the top inset.
-      overflow = geometry.containerSize.height > 0 ? geometry.contentSize.height - geometry.containerSize.height : 0
-      let remaining = overflow - (geometry.contentOffset.y + geometry.contentInsets.top)
-      atBottom = remaining <= 1
-      nearBottom = remaining < 80
-    }
   }
 
   func message(_ entry: Entry) -> some View {

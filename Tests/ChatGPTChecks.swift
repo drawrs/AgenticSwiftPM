@@ -281,7 +281,7 @@ extension Checks {
 
     let icon = try Data(
       contentsOf: URL(
-        fileURLWithPath: "Agentic SwiftPM/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
+        fileURLWithPath: "Tests/Picture.png"))
     try await space.addPicture(icon, to: chat)
     provider.chatgpt = "plan-picture"
     _ = space.enqueue(chat, provider: provider)
