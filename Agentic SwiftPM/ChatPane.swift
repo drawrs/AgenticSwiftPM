@@ -330,7 +330,9 @@ struct ChatPane: View {
       }
       if entry.role == "user" || finished(entry) { actions(entry) }
       if entry.role == "assistant", space.latestChange(in: chat) == entry.id {
-        Text("Run opens your current project. Tap Run in Swift Playgrounds to try it.")
+        Text(space.disk.isLocal()
+          ? "Run opens your current project. Tap Run in Swift Playgrounds to try it."
+          : "Run opens a local copy in Swift Playground. Edit the original here, then run again to refresh the copy.")
           .font(.footnote).foregroundStyle(.secondary)
         if chat.pendingRun == entry.id {
           runCard
@@ -389,10 +391,9 @@ struct ChatPane: View {
           typing = true
         }
       }
-      if entry.mode == .plan, entry.planReply?.isFinished == true, chat.data.pendingPlan == nil {
+      if entry.finishedPlan, chat.data.pendingPlan == nil {
         Button("Build This Plan", systemImage: "hammer") {
-          chat.data.mode = .agent
-          chat.data.draft = "Implement this plan:\n" + entry.text
+          chat.data.prepareBuild(entry)
           submit(chat)
         }.disabled(!chat.data.draft.isEmpty)
       }

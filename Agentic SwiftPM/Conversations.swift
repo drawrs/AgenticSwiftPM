@@ -64,11 +64,12 @@ enum Behavior: String, Codable, CaseIterable {
       "Review the requested code for bugs, regressions and missing tests. Cite files and lines. Read only."
     case .agent:
       """
-      Use tools to implement the requested changes directly. After editing, finish with three short sections:
-      **What changed**: what the app does now and which files you edited.
-      **How it works**: explain one Swift idea from this change in plain language, quoting a line or two of the code.
-      **Try this**: suggest one small change the student can make themselves, and name the file.
-      If you edited nothing, just answer without these sections.
+      Use tools to make the requested changes. Batch independent reads in one reply. Wait for results, then batch independent edits to different files in one reply.
+      After edits, give three short sections:
+      **What changed**: new behavior and files edited.
+      **How it works**: explain one Swift idea simply. Quote 1–2 lines.
+      **Try this**: suggest a small change the student can make and name the file.
+      Without edits, answer directly.
       """
     }
   }
@@ -108,6 +109,11 @@ struct Entry: Identifiable, Codable {
   var attachments: [Attachment]?
   var proposal: [String: Data]?
   var appliesTo: UUID?
+  var planID: UUID?
+
+  var finishedPlan: Bool {
+    role == "assistant" && mode == .plan && planReply?.isFinished == true
+  }
 }
 
 struct Transcript: Codable {
@@ -115,7 +121,17 @@ struct Transcript: Codable {
   var title = "New chat"
   var pinned = false
   var archived = false
-  var draft = ""
+  var draft = "" {
+    didSet { if draft != oldValue { draftPlanID = nil } }
+  }
+  private(set) var draftPlanID: UUID?
+
+  // Keep the selection through consent, relaunch and retry. Editing the draft detaches it.
+  mutating func prepareBuild(_ plan: Entry, editing: Bool = false) {
+    mode = .agent
+    draft = editing ? "Implement this plan:\n" + plan.text : "Build this plan"
+    draftPlanID = plan.id
+  }
   var attachments: [Attachment] = []
   var mode = Behavior.agent
   var provider: Provider?
@@ -172,6 +188,7 @@ struct Request: Identifiable, Codable {
   let prompt: String
   let mode: Behavior
   var provider: Provider
+  var planID: UUID?
   var capacityExceeded: Bool?
   var appliesTo: UUID?
   var diagnosis: [String: Data]?
@@ -200,7 +217,7 @@ extension Workspace {
   }
 
   func handOff(chat: Conversation? = nil, entry: UUID? = nil,
-               open: (URL) async -> Bool) async throws {
+               open: (URL) async throws -> Bool) async throws {
     guard !openingProject else { return }
     openingProject = true
     defer { openingProject = false }
@@ -210,7 +227,7 @@ extension Workspace {
     guard !tabs.contains(where: \.dirty) else {
       throw Issue("Your edits changed while saving. Tap Run again.")
     }
-    guard await open(disk.root) else {
+    guard try await open(disk.root) else {
       throw Issue("Couldn’t open the project. Check that Swift Playgrounds is installed and try Run again.")
     }
     if let chat, let entry, chats.contains(where: { $0 === chat }),
@@ -287,8 +304,13 @@ extension Workspace {
     copy.entries = Array(prefix)
     copy.id = UUID()
     copy.title = "Copy of " + String(copy.title.prefix(48))
-    copy.draft = source.text
-    copy.mode = source.mode ?? copy.mode
+    copy.draft = ""
+    if let planID = source.planID, let plan = prefix.first(where: { $0.id == planID }) {
+      copy.prepareBuild(plan, editing: entry.role == "user")
+    } else {
+      copy.draft = source.text
+      copy.mode = source.mode ?? copy.mode
+    }
     copy.attachments = source.attachments ?? []
     copy.archived = false
     copy.finished = false

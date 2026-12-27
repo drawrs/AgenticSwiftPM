@@ -93,8 +93,13 @@ struct RecentProject: Identifiable, Codable {
   @ObservationIgnored private weak var lastPlayground: Workspace?
 
   func openPlayground(_ space: Workspace, reopen: Bool = false,
-                      open: (URL) async -> Bool, showMenu: (URL) -> Bool) async -> Bool {
+                      open: (URL) async -> Bool, showMenu: (URL) -> Bool,
+                      documents: URL = .documentsDirectory) async throws -> Bool {
     func stillOpen() -> Bool { opened.contains { $0 === space } }
+    guard stillOpen() else { return false }
+    // Playground accepts a URL outside our folder but only shows its browser, so send a local copy.
+    let url = space.disk.isLocal(to: documents) ? space.disk.root
+      : try await space.disk.runCopy(in: documents, id: space.id)
     guard stillOpen() else { return false }
     if !reopen, lastPlayground === space, let app = URL(string: "x-com-apple-playgrounds://") {
       // Sending the document again can create another window on iPad.
@@ -102,7 +107,6 @@ struct RecentProject: Identifiable, Codable {
       guard stillOpen() else { return false }
     }
     lastPlayground = nil
-    let url = space.disk.root
     let sent = await open(url)
     guard stillOpen() else { return false }
     // Presenting Open In doesn't tell us which app was chosen or if it was cancelled.
@@ -118,6 +122,22 @@ struct RecentProject: Identifiable, Codable {
     guard let fingerprint = RecentProject.fingerprint(url) else { return nil }
     return recent.first { $0.fingerprint == fingerprint }
       ?? recent.first { $0.replaced(by: url) }
+  }
+  /// A project we can no longer find that this unrecognized package may be. Copies share an app
+  /// ID, so the student confirms before its chats and history are reconnected.
+  func lost(_ url: URL, home: URL = .documentsDirectory) -> RecentProject? {
+    let app = RecentProject.appID(url)
+    let name = url.deletingPathExtension().lastPathComponent
+    return recent.first { record in
+      guard record.app.map({ $0 == app }) ?? (record.name == name),
+        !opened.contains(where: { $0.id == record.id })
+      else { return false }
+      guard let found = try? record.resolve(home: home).0 else { return true }
+      // Records from an early version have no app ID, so a package saved again in place isn't
+      // recognized. Ask about those too.
+      return found.pathComponents.contains(".Trash")
+        || found.standardizedFileURL.path == url.standardizedFileURL.path
+    }
   }
   func open(_ url: URL, grant: Access, link: RecentProject? = nil, migrate: Bool = false)
     async throws -> Workspace

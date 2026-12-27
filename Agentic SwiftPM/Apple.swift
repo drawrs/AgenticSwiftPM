@@ -272,7 +272,8 @@ extension Workspace {
     }
   }
 
-  func runApple(_ task: Request, mode: AppleMode, messages: [JSON], tools: [JSON]) async throws {
+  func runApple(_ task: Request, mode: AppleMode, messages: [JSON], tools: [JSON],
+    resumePrompt: String) async throws {
     while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
     let model = try AppleAgent.model(mode)
     let context = try await AppleAgent.contextSize(mode)
@@ -310,10 +311,11 @@ extension Workspace {
     if run.done.isEmpty {
       prompt = try applePrompt(messages.last, model: model)
     } else {
+      // A resumed plan is supplied once in the new prompt, even if earlier history is trimmed.
       past.append(.prompt(.init(segments: [.text(.init(content: task.prompt))])))
       past += run.done
       prompt = Prompt(
-        "You were interrupted. The tool results above already happened, so do not repeat those changes. Check every part of this request and do each part that is still missing: \(task.prompt)"
+        "You were interrupted. The tool results above already happened, so do not repeat those changes. Check every part of this request and do each part that is still missing: \(resumePrompt)"
       )
     }
     let session = LanguageModelSession(profile: agent, history: past)

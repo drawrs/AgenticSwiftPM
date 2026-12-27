@@ -28,6 +28,41 @@ extension Request {
   }
 }
 
+// Validate the whole reply before dispatching even the first write. Some Chat
+// Completions endpoints send an object instead of a JSON string for arguments.
+private struct ProjectCall {
+  let id: String
+  let name: String
+  let args: [String: String]
+
+  static func decode(_ answer: inout JSON) -> [ProjectCall]? {
+    guard let value = answer["tool_calls"], !(value is NSNull) else { return [] }
+    guard var calls = value as? [JSON] else { return nil }
+    var ids = Set<String>()
+    var decoded = [ProjectCall]()
+    for index in calls.indices {
+      guard let id = calls[index]["id"] as? String, !id.isEmpty, ids.insert(id).inserted,
+        var fn = calls[index]["function"] as? JSON,
+        let name = fn["name"] as? String, !name.isEmpty else { return nil }
+      let args: [String: String]
+      if let raw = fn["arguments"] as? String,
+        let strings = try? JSONDecoder().decode([String: String].self, from: Data(raw.utf8)) {
+        args = strings
+      } else if let strings = fn["arguments"] as? [String: String],
+        let data = try? JSONEncoder().encode(strings) {
+        args = strings
+        fn["arguments"] = String(decoding: data, as: UTF8.self)
+        calls[index]["function"] = fn
+      } else {
+        return nil
+      }
+      decoded.append(ProjectCall(id: id, name: name, args: args))
+    }
+    answer["tool_calls"] = calls
+    return decoded
+  }
+}
+
 extension Workspace {
   var limitPrompt: UUID? {
     guard !running, let task = current, task.limitReached, task.failure != nil else { return nil }
@@ -126,9 +161,19 @@ extension Workspace {
     }
     let saved = chat.data
     let useDraft = proposal == nil && questionID == nil
+    let planID = useDraft && saved.mode == .agent ? saved.draftPlanID : nil
+    if let planID {
+      guard saved.pendingPlan == nil,
+        saved.entries.contains(where: { $0.id == planID && $0.finishedPlan })
+      else {
+        error = "Select a finished plan before building."
+        return false
+      }
+      prompt = "Build this plan"
+    }
     let task = Request(
       chat: chat.id, prompt: prompt, mode: useDraft ? saved.mode : (questionID == nil ? .agent : .plan),
-      provider: provider,
+      provider: provider, planID: planID,
       appliesTo: proposal?.id, diagnosis: proposal?.proposal,
       attachments: useDraft ? saved.attachments : [], approvedTransfer: confirmed)
     waiting.append(task)
@@ -200,7 +245,7 @@ extension Workspace {
       log.append(
         Entry(
           role: "user", text: task.prompt, run: task.id, mode: task.mode,
-          attachments: task.attachments, appliesTo: task.appliesTo))
+          attachments: task.attachments, appliesTo: task.appliesTo, planID: task.planID))
     }
     guard persist() else {
       current?.failure = "Save failed. Check device storage."
@@ -263,12 +308,15 @@ extension Workspace {
   }
 
   private func execute(_ task: Request) async throws {
+    #if !TOKEN_BENCHMARK
     var client = Client(
       provider: task.provider, key: task.provider.key(), sessionID: task.chat.uuidString)
     if task.mode != .plan { client.onText = { [weak self] in self?.partial = $0 } }
+    #endif
     let tools =
       task.mode == .agent
       ? Client.tools : Client.readTools + (task.mode == .review ? [Client.reviewTool] : [])
+    var requestText = task.prompt
     var messages: [JSON]
     if task.started {
       await refresh()
@@ -317,7 +365,21 @@ extension Workspace {
       ]
       let earlier = log.filter { $0.role != "event" && $0.run != task.id }
       // Keep the original request and decisions from a long, uninterrupted planning session.
-      let recent = earlier.suffix(9)
+      var recent = earlier.suffix(9)
+      if let id = task.planID {
+        guard let plan = earlier.first(where: { $0.id == id && $0.finishedPlan }) else {
+          throw Issue("The selected plan is unavailable. Select a finished plan again.")
+        }
+        // Decide at execution time. Other queued turns may have changed the last nine entries.
+        // Apple can trim whole earlier turns, so keep its plan in the active prompt.
+        if task.provider.apple == nil, recent.last?.id == id,
+          !recent.dropLast().contains(where: { $0.finishedPlan }) {
+          requestText = "Yes, build it."
+        } else {
+          recent.removeAll { $0.id == id }
+          requestText = "Implement this plan:\n" + plan.text
+        }
+      }
       if task.mode == .plan {
         let decisions = earlier.reversed().prefix { $0.mode == .plan && $0.planReply?.isFinished != true }
           .filter { entry in entry.role == "user" && !recent.contains { $0.id == entry.id } }
@@ -333,7 +395,7 @@ extension Workspace {
           "role": $0.role, "content": $0.text + (pictured ? "\n(a picture was attached)" : ""),
         ]
       }
-      var prompt = task.prompt + (try await attachmentContext(task.attachments))
+      var prompt = requestText + (try await attachmentContext(task.attachments))
       let changed = Set(history.filter { $0.run == task.id }.map(\.path))
       if !changed.isEmpty {
         prompt +=
@@ -349,10 +411,17 @@ extension Workspace {
       }
       messages.append(["role": "user", "content": content])
     }
+    #if TOKEN_BENCHMARK
+    // Simulate Apple session turns with the same tool dispatcher, without invoking a model.
+    if task.isLocalBuild {
+      messages[0]["content"] = (messages[0]["content"] as? String ?? "") + "\n" + Request.buildInstructions
+    }
+    #else
     if let mode = task.provider.apple {
-      try await runApple(task, mode: mode, messages: messages, tools: tools)
+      try await runApple(task, mode: mode, messages: messages, tools: tools, resumePrompt: requestText)
       return
     }
+    #endif
     var step = task.step
     while step < Request.stepLimit {
       try Task.checkCancellation()
@@ -362,7 +431,9 @@ extension Workspace {
       current?.turn = try JSONSerialization.data(withJSONObject: messages)
       guard persist() else { throw Issue("Could not save request.") }
       var attempts = 0
-      let answer: JSON
+      var answer: JSON
+      let calls: [ProjectCall]
+      var input = messages
       while true {
         while !mayRun { try await Task.sleep(for: .milliseconds(300)) }
         try Task.checkCancellation()
@@ -370,9 +441,27 @@ extension Workspace {
         activity = "Waiting for model · step \(step+1)"
         partial = ""
         do {
-          answer = try await client.reply(includingPictures(messages), tools: tools) { bytes in
+          #if TOKEN_BENCHMARK
+          answer = try TokenReplay.reply(task.provider, input, tools)
+          #else
+          answer = try await client.reply(includingPictures(input), tools: tools) { bytes in
             self.activity = "Receiving reply · \(max(1,bytes/1024)) KB"
           }
+          #endif
+          guard let parsed = ProjectCall.decode(&answer) else {
+            guard attempts < 2 else {
+              throw Issue("The AI kept sending invalid tool calls. Try again or choose a different model.")
+            }
+            attempts += 1
+            note("Asking the AI to correct a tool call (\(attempts) of 2).")
+            // Keep previous tool results. Never send the malformed reply back to the API.
+            let instructions = messages[0]["content"] as? String ?? ""
+            input[0]["content"] = instructions + """
+              \nYour last reply had invalid tool calls. None from that reply ran. Use a unique ID per call and a JSON object with only the listed string arguments. If done, give your final answer without tool calls.
+              """
+            continue
+          }
+          calls = parsed
           break
         } catch
           where (error is ReplyFailure || error is URLError)
@@ -396,7 +485,7 @@ extension Workspace {
       if let text = answer["content"] as? String, !text.isEmpty {
         log.append(Entry(role: "assistant", text: text, run: task.id, mode: task.mode))
       }
-      guard let calls = answer["tool_calls"] as? [JSON], !calls.isEmpty else {
+      guard !calls.isEmpty else {
         guard let text = answer["content"] as? String, !text.isEmpty else {
           throw Issue("Model returned no response.")
         }
@@ -409,17 +498,13 @@ extension Workspace {
       guard persist() else { throw Issue("Could not save task progress.") }
       for call in calls {
         try Task.checkCancellation()
-        guard let id = call["id"] as? String, let fn = call["function"] as? JSON,
-          let name = fn["name"] as? String, let raw = fn["arguments"] as? String,
-          let args = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: String]
-        else { throw Issue("Malformed tool request.") }
         let output: String
-        do { output = try await tool(name, args, task.id) } catch let error as ToolError {
+        do { output = try await tool(call.name, call.args, task.id) } catch let error as ToolError {
           note(error.localizedDescription)
           output = "Error: " + error.localizedDescription
         }
         messages.append([
-          "role": "tool", "tool_call_id": id, "content": String(output.prefix(60000)),
+          "role": "tool", "tool_call_id": call.id, "content": String(output.prefix(60000)),
         ])
       }
     }

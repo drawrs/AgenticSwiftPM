@@ -5,15 +5,16 @@ struct ContentView: View {
   @Environment(Library.self) var library
   @State private var window = UUID()
   @State private var space: Workspace?
-  @State private var locating: RecentProject?
   @State private var confirmURL: URL?
-  @State private var missing: RecentProject?
+  // The missing project that confirmURL may be.
+  @State private var lost: RecentProject?
   @State private var folder = false
   @State private var picking = false
   @State private var candidates = [URL]()
   @State private var access: Access?
   @State private var error: String?
   @State private var loading = false
+  @State private var browser = ProjectBrowser()
   @State private var settings = false
   @State private var creating = false
   @State private var addKey = false
@@ -22,16 +23,21 @@ struct ContentView: View {
     Provider.savedOrDefault(UserDefaults.standard.data(forKey: "provider"))
   @Environment(\.scenePhase) var phase
   var projectRoot: some View {
-    Group {
+    let browsing = space == nil && !loading && confirmURL == nil
+    // Keep one Files session per window, including while a project is open.
+    return ZStack {
+      landing
+        .opacity(browsing ? 1 : 0)
+        .allowsHitTesting(browsing)
+        .accessibilityHidden(!browsing)
       if let space {
         Studio(space: space, provider: provider, settings: $settings, project: $space) {
           useFolder in
-          locating = nil
           folder = useFolder
           picking = true
         }
-      } else {
-        landing
+      } else if !browsing {
+        ProgressView("Opening…")
       }
     }
     .sheet(isPresented: Binding(get: { !welcomed }, set: { if !$0 { welcomed = true } })) {
@@ -45,7 +51,7 @@ struct ContentView: View {
     }
     .sheet(isPresented: $creating) {
       NewProjectView { url in
-        locating = nil
+        browser.register(url)
         open(url, Access(url))
       }
     }
@@ -60,8 +66,7 @@ struct ContentView: View {
       allowedContentTypes: folder
         ? [.folder]
         : [
-          UTType("com.apple.swiftpm")
-            ?? UTType(importedAs: "com.apple.swiftpm", conformingTo: .package),
+          Self.packageType,
           UTType(filenameExtension: "swiftpm") ?? .package, .package,
         ]
     ) { result in
@@ -89,53 +94,38 @@ struct ContentView: View {
     .onChange(of: library.opened.map(\.id)) { _, ids in
       if let space, !ids.contains(space.id) { self.space = nil }
     }
-    .onOpenURL { url in
-      locating = nil
-      do { try choose(url) } catch { self.error = error.localizedDescription }
-    }
+    .onOpenURL(perform: openDocument)
   }
-  var locateDialog: some View {
-    projectRoot.confirmationDialog(
-      "Can't find " + (missing?.name ?? "project"),
-      isPresented: Binding(get: { missing != nil }, set: { if !$0 { missing = nil } }),
-      titleVisibility: .visible, presenting: missing
-    ) { record in
-      Button("Find Project") {
-        locating = record
-        folder = false
-        picking = true
-      }
-      Button("Find Its Folder") {
-        locating = record
-        folder = true
-        picking = true
-      }
-    } message: { _ in
-      Text(
-        "It may have been moved or renamed. Choose the original project to get its chats and history back."
-      )
-    }
+  // A browser selection can also arrive as an open-URL event in this window.
+  private func openDocument(_ url: URL) {
+    let path = url.standardizedFileURL.path
+    guard !loading, confirmURL?.standardizedFileURL.path != path,
+      space?.disk.root.path != path else { return }
+    folder = false
+    do { try choose(url) } catch { self.error = error.localizedDescription }
   }
   var confirmation: Binding<Bool> {
     Binding(get: { self.confirmURL != nil }, set: { if !$0 { self.confirmURL = nil } })
   }
   var body: some View {
-    locateDialog.confirmationDialog(
+    projectRoot.confirmationDialog(
       "Is this the same project?", isPresented: confirmation, titleVisibility: .visible,
       presenting: confirmURL
     ) { url in
-      Button(locating == nil ? "Yes, Keep My History" : "Yes, Reconnect It") {
-        if let access { connect(url, access, link: locating, migrate: locating == nil) }
+      Button("Yes, Keep My History") {
+        if let access { connect(url, access, link: lost, migrate: lost == nil) }
       }
-      if locating == nil { Button("Start Fresh") { if let access { connect(url, access) } } }
+      Button("Start Fresh") { if let access { connect(url, access) } }
       Button("Cancel", role: .cancel) {
         access = nil
-        locating = nil
+        lost = nil
       }
     } message: { url in
+      let name = url.deletingPathExtension().lastPathComponent
       Text(
-        "Only say yes if this is the original project.\n"
-          + (locating?.path ?? "There is older history for a project saved here.") + "\n" + url.path)
+        lost.map {
+          "The app can't find “\($0.name)”, and “\(name)” looks like it. Say yes to keep its chats and history. Start fresh if this is a different project."
+        } ?? "There is older history for a project saved here. Only say yes if “\(name)” is the original project.")
     }
   }
   func choose(_ url: URL) throws {
@@ -157,9 +147,10 @@ struct ContentView: View {
     }
   }
   func open(_ url: URL, _ grant: Access) {
-    if locating != nil
-      || (library.match(url) == nil
-        && FileManager.default.fileExists(atPath: library.legacy(url).path))
+    let known = library.match(url) != nil
+    lost = known ? nil : library.lost(url)
+    if lost != nil
+      || (!known && FileManager.default.fileExists(atPath: library.legacy(url).path))
     {
       access = grant
       confirmURL = url
@@ -168,99 +159,102 @@ struct ContentView: View {
     }
   }
   func connect(_ url: URL, _ grant: Access, link: RecentProject? = nil, migrate: Bool = false) {
+    guard !loading else { return }
     loading = true
     Task {
       defer {
         loading = false
         access = nil
-        locating = nil
+        lost = nil
       }
       do { space = try await library.open(url, grant: grant, link: link, migrate: migrate) } catch {
         self.error = error.localizedDescription
       }
     }
   }
-  func reopen(_ record: RecentProject) {
-    if let existing = library.opened.first(where: { $0.id == record.id }) {
-      space = existing
-      return
-    }
-    do {
-      let (url, grant) = try record.resolve()
-      connect(url, grant, link: record)
-    } catch { missing = record }
-  }
-  func browse(_ useFolder: Bool) {
-    locating = nil
-    folder = useFolder
-    picking = true
-  }
+  private static let packageType = UTType(importedAs: "com.apple.swiftpm", conformingTo: .package)
+
   var landing: some View {
-    NavigationStack {
-      List {
-        if !library.recent.isEmpty {
-          Section {
-            Button("New Project", systemImage: "plus.circle.fill") { creating = true }
-              .font(.headline).frame(minHeight: 44)
-          }
-          Section("Your projects") {
-            ForEach(library.recent) { record in
-              Button {
-                reopen(record)
-              } label: {
-                HStack {
-                  Label {
-                    Text(record.name).foregroundStyle(Color.primary)
-                    Text(place(record)).font(.subheadline).foregroundStyle(Color.secondary).lineLimit(1)
-                  } icon: {
-                    Image(systemName: "swift")
-                  }
-                  Spacer()
-                  if library.opened.contains(where: { $0.id == record.id && $0.running }) {
-                    ProgressView().accessibilityLabel("Working")
-                  }
-                }.frame(minHeight: 44).contentShape(Rectangle())
-              }
-            }
-          }
-        }
+    DocumentLaunchView("Agentic SwiftPM", for: [Self.packageType]) {
+      Button("New Project") { creating = true }
+      Button("Settings") { settings = true }
+    } onDocumentOpen: { url in
+      BrowserSelection(url: url, open: openDocument)
+    } background: {
+      LinearGradient(
+        colors: [.indigo.opacity(0.32), .cyan.opacity(0.16), .clear],
+        startPoint: .topLeading, endPoint: .bottomTrailing)
+        .background(ProjectBrowserConfiguration(browser: browser, open: openDocument))
+    }
+  }
+}
+
+// Only used if the launcher opens a document without going through ProjectBrowser.
+private struct BrowserSelection: View {
+  let url: URL
+  let open: (URL) -> Void
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    ProgressView("Opening…")
+      .onAppear {
+        open(url)
+        dismiss()
       }
-      .disabled(loading)
-      .overlay {
-        if loading {
-          ProgressView("Opening…")
-        } else if library.recent.isEmpty {
-          ContentUnavailableView {
-            Label("Make your first app", systemImage: "swift")
-          } description: {
-            Text("Start with a small app that already works, then change it with help from AI.")
-          } actions: {
-            Button("New Project") { creating = true }.buttonStyle(.glassProminent)
-              .controlSize(.large)
-            Button("Open a Project I Have") { browse(false) }.buttonStyle(.glass)
-              .controlSize(.large)
-          }
+  }
+}
+
+// SwiftUI doesn't expose the launcher's creation switch, selection, or revealDocument.
+// Scope the UIKit bridge to this window's launch background.
+private final class ProjectBrowser: NSObject, UIDocumentBrowserViewControllerDelegate {
+  weak var controller: UIDocumentBrowserViewController?
+  var open: ((URL) -> Void)?
+
+  // Take the selection here so the launcher doesn't open its own document for it. Dismissing that
+  // document while it opens leaves its title bar behind, or crashes in UIKit.
+  func documentBrowser(
+    _ controller: UIDocumentBrowserViewController, didPickDocumentsAt urls: [URL]
+  ) {
+    if let url = urls.first { open?(url) }
+  }
+
+  func register(_ url: URL) {
+    // Report a local creation to Files without importing a second copy.
+    controller?.revealDocument(at: url, importIfNeeded: false, completion: nil)
+  }
+}
+
+private struct ProjectBrowserConfiguration: UIViewControllerRepresentable {
+  let browser: ProjectBrowser
+  let open: (URL) -> Void
+
+  final class Controller: UIViewController {
+    var browser: ProjectBrowser?
+
+    override func viewWillAppear(_ animated: Bool) {
+      super.viewWillAppear(animated)
+      var ancestor = parent
+      while let controller = ancestor {
+        if let document = controller as? UIDocumentViewController {
+          let files = document.launchOptions.browserViewController
+          // The generic Create Document tile produces an empty file, not a package.
+          files.allowsDocumentCreation = false
+          browser?.controller = files
+          files.delegate = browser
+          return
         }
-      }
-      .navigationTitle("Projects")
-      .toolbar {
-        ToolbarItem(placement: .primaryAction) {
-          Menu("Open", systemImage: "folder") {
-            Button("Open Project…", systemImage: "folder") { browse(false) }
-            Button("Open Folder…", systemImage: "folder.badge.plus") { browse(true) }
-          }.disabled(loading)
-        }
-        ToolbarSpacer(.fixed, placement: .primaryAction)
-        ToolbarItem(placement: .primaryAction) {
-          Button("Settings", systemImage: "gear") { settings = true }.keyboardShortcut(",")
-        }
+        ancestor = controller.parent
       }
     }
   }
-  func place(_ record: RecentProject) -> String {
-    let folder = URL(fileURLWithPath: record.path).deletingLastPathComponent().lastPathComponent
-    return folder == "Documents" ? "On this device" : "In " + folder
+
+  func makeUIViewController(context: Context) -> Controller {
+    let controller = Controller()
+    controller.browser = browser
+    return controller
   }
+
+  func updateUIViewController(_ controller: Controller, context: Context) { browser.open = open }
 }
 
 struct WelcomeView: View {

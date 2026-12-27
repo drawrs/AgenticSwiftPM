@@ -145,7 +145,54 @@ class Mock(BaseHTTPRequestHandler):
                 "function": {"name": name, "arguments": json.dumps(args)}
             }]
 
-        if data["model"] == "questions":
+        if data["model"] in ("bad-plan", "bad-batch"):
+            correcting = "invalid tool calls" in data["messages"][0]["content"]
+            if data["model"] == "bad-batch":
+                tool("create_file", path="Unexpected.swift", text="bad")
+                msg["tool_calls"].append({"id": "broken", "function": {"name": "read_file", "arguments": "{"}})
+            elif last["role"] == "user":
+                tool("read_file", path="Package.swift")
+                msg["tool_calls"][0]["function"]["arguments"] = {"path": "Package.swift"}
+            elif correcting:
+                assert last["content"] == "manifest" and len(data["messages"]) == 4
+                msg["content"] = json.dumps({"type": "plan", "markdown": "Restyle the view."})
+            else:
+                tool("search", query=["view"])
+        elif data["model"] == "selected-plan":
+            messages = data["messages"]
+            assert last["role"] == "user"
+            assert last["content"] == "Implement this plan:\nMake it blue."
+            assert sum(m["content"].count("Make it blue.") for m in messages) == 1
+            msg["content"] = "Blue selected"
+        elif data["model"] == "paired":
+            messages = data["messages"]
+            assert "Batch independent reads" in messages[0]["content"]
+            assert "batch independent edits to different files" in messages[0]["content"]
+            files = ("One.swift", "Two.swift")
+            if last["role"] == "user":
+                operation = "read_file"
+            else:
+                results = messages[-2:]
+                assert [r["tool_call_id"] for r in results] == [f"{len(messages)-3}-{i}" for i in range(2)]
+                if last["content"].startswith("Saved"):
+                    assert [r["content"] for r in results] == ["Saved " + path for path in files]
+                    msg["content"] = "Both saved"
+                    operation = None
+                else:
+                    assert [r["content"] for r in results] == ["one", "two"]
+                    operation = "replace_text"
+            if operation:
+                calls = []
+                for i, path in enumerate(files):
+                    args = {"path": path}
+                    if operation == "replace_text":
+                        old = results[i]["content"]
+                        args.update(old=old, new=old.upper())
+                    tool(operation, **args)
+                    calls.append(msg["tool_calls"][0])
+                    calls[-1]["id"] = f"{len(messages)}-{i}"
+                msg["tool_calls"] = calls
+        elif data["model"] == "questions":
             assert all(t["function"]["name"] in ("read_file", "search", "list_files") for t in data["tools"])
             assert '"type":"questions"' in data["messages"][0]["content"]
             if last["content"] == "Start planning":

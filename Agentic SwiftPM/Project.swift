@@ -148,6 +148,96 @@ actor Project {
     return history
   }
 
+  nonisolated func isLocal(to documents: URL = .documentsDirectory) -> Bool {
+    root.standardizedFileURL.path.hasPrefix(documents.standardizedFileURL.path + "/")
+  }
+
+  // A workspace owns one preview. Publish a complete package only after copying
+  // succeeds, and never replace a preview someone has edited in Playground.
+  func runCopy(in documents: URL, id: UUID) throws -> URL {
+    try confirmLocation()
+    let previews = documents.appendingPathComponent("Run Previews", isDirectory: true)
+    let folder = previews.appendingPathComponent(id.uuidString, isDirectory: true)
+    for directory in [previews, folder] {
+      try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+      guard try directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false
+      else { throw Issue("The Run Previews folder must not be a link.") }
+    }
+    let name = root.deletingPathExtension().lastPathComponent + " - Run.swiftpm"
+    let destination = folder.appendingPathComponent(name, isDirectory: true)
+    let baseline = folder.appendingPathComponent(".baseline")
+    let draft = folder.appendingPathComponent("." + UUID().uuidString, isDirectory: true)
+    defer { try? fm.removeItem(at: draft) }
+    var error: NSError?
+    var failure: Error?
+    NSFileCoordinator().coordinate(
+      readingItemAt: root, options: [], writingItemAt: destination, options: .forReplacing,
+      error: &error
+    ) { source, target in
+      do {
+        guard source.standardizedFileURL.path == root.path,
+          target.standardizedFileURL.path == destination.path else {
+          throw Issue("Project moved. Reopen it and try Run again.")
+        }
+        try confirmLocation()
+        let revision = try previewRevision(source, copyingTo: draft)
+        guard fm.fileExists(atPath: draft.appendingPathComponent("Package.swift").path) else {
+          throw Issue("Missing Package.swift. Reopen the project and try Run again.")
+        }
+        if fm.fileExists(atPath: target.path) {
+          let current = try previewRevision(target)
+          if current != revision {
+            guard current == (try? Data(contentsOf: baseline)) else {
+              throw Issue("The Run copy has changed. Rename it in Files to keep your edits, then try Run again.")
+            }
+            _ = try fm.replaceItemAt(target, withItemAt: draft)
+          }
+        } else {
+          try fm.moveItem(at: draft, to: target)
+        }
+        try revision.write(to: baseline, options: .atomic)
+      } catch { failure = error }
+    }
+    if let error { throw error }
+    if let failure { throw failure }
+    return destination
+  }
+
+  private func previewRevision(_ package: URL, copyingTo copy: URL? = nil) throws -> Data {
+    var hash = SHA256()
+    func visit(_ url: URL, _ destination: URL?) throws {
+      try Task.checkCancellation()
+      let attributes = try fm.attributesOfItem(atPath: url.path)
+      switch attributes[.type] as? FileAttributeType {
+      case .typeDirectory:
+        if let destination { try fm.createDirectory(at: destination, withIntermediateDirectories: false) }
+        hash.update(data: Data("directory\0".utf8))
+        for name in try fm.contentsOfDirectory(atPath: url.path).sorted()
+          where ![".git", ".build", ".swiftpm", ".DS_Store"].contains(name)
+        {
+          hash.update(data: Data((name + "\0").utf8))
+          try visit(url.appendingPathComponent(name), destination?.appendingPathComponent(name))
+        }
+        hash.update(data: Data([0]))
+      case .typeRegular where (attributes[.referenceCount] as? NSNumber)?.intValue == 1:
+        if let destination { try fm.copyItem(at: url, to: destination) }
+        let file = try FileHandle(forReadingFrom: destination ?? url)
+        defer { try? file.close() }
+        var content = SHA256()
+        while let data = try file.read(upToCount: 1024 * 1024), !data.isEmpty {
+          try Task.checkCancellation()
+          content.update(data: data)
+        }
+        hash.update(data: Data("file\0".utf8))
+        hash.update(data: Data(content.finalize()))
+      default:
+        throw Issue("Run can't copy links or special files. Check \(url.lastPathComponent).")
+      }
+    }
+    try visit(package, copy)
+    return Data(hash.finalize())
+  }
+
   func paths() throws -> [String] {
     try confirmLocation()
     appID = RecentProject.appID(root)

@@ -253,6 +253,85 @@ import SwiftUI
     let result = try await Workspace.diagnosticText(png())
     try require(result.contains("score"), "read compiler text from a screenshot locally")
   }
+  static func runCopies(_ tmp: URL) async throws {
+    let fm = FileManager.default
+    let documents = tmp.appendingPathComponent("Documents")
+    let root = tmp.appendingPathComponent("Elsewhere/Quiz.swiftpm")
+    try fm.createDirectory(at: root.appendingPathComponent(".build"), withIntermediateDirectories: true)
+    try fm.createDirectory(at: documents, withIntermediateDirectories: true)
+    try "// swift-tools-version: 6.0".write(
+      to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+    let source = root.appendingPathComponent("App.swift")
+    func write(_ text: String, to url: URL) throws {
+      try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+    try write("one", to: source)
+    try write("cache", to: root.appendingPathComponent(".build/cache"))
+    let storage = tmp.appendingPathComponent("Storage")
+    let space = Workspace(root, access: Access(root), storage: storage)
+    let library = Library(storage: storage)
+    library.opened = [space]
+    var sent: [URL] = []
+    func run(reopen: Bool = false) async throws {
+      try await space.handOff { _ in
+        try await library.openPlayground(space, reopen: reopen, open: { sent.append($0); return true },
+          showMenu: { _ in false }, documents: documents)
+      }
+    }
+    func refused(_ label: String) async throws {
+      let count = sent.count
+      var message: String?
+      do { try await run() } catch { message = error.localizedDescription }
+      try require(message != nil && sent.count == count && !space.openingProject, label)
+    }
+    try require(!space.disk.isLocal(to: documents)
+      && !Project(tmp.appendingPathComponent("Documents 2/A.swiftpm"), storage: storage).isLocal(to: documents)
+      && Project(documents.appendingPathComponent("A.swiftpm"), storage: storage).isLocal(to: documents),
+      "only projects inside Documents run in place")
+    try await run()
+    let copy = sent[0]
+    let copied = copy.appendingPathComponent("App.swift")
+    try require(copy.lastPathComponent == "Quiz - Run.swiftpm"
+      && copy.path.hasPrefix(documents.path + "/Run Previews/")
+      && (try String(contentsOf: copied, encoding: .utf8)) == "one"
+      && !fm.fileExists(atPath: copy.appendingPathComponent(".build").path),
+      "outside project runs from a clean local copy")
+    try write("two", to: source)
+    try await run()
+    let app = URL(string: "x-com-apple-playgrounds://")!
+    try require(sent == [copy, app] && (try String(contentsOf: copied, encoding: .utf8)) == "two",
+      "repeat Run refreshes the copy without opening another window")
+    try await run(reopen: true)
+    try require(sent.last == copy, "Reopen sends the copy again")
+    try write("cache", to: copy.appendingPathComponent(".swiftpm"))
+    try write("three", to: source)
+    try await run()
+    try require(try String(contentsOf: copied, encoding: .utf8) == "three",
+      "Playground's own files don't block a refresh")
+    try write("student edit", to: copied)
+    try write("four", to: source)
+    try await refused("Run won't replace an edited copy")
+    try require(try String(contentsOf: copied, encoding: .utf8) == "student edit"
+      && String(contentsOf: source, encoding: .utf8) == "four", "both edits survive")
+    try write("student edit", to: source)
+    try await run()
+    try write("five", to: source)
+    try await run()
+    try require(try String(contentsOf: copied, encoding: .utf8) == "five",
+      "bringing the copy's edits into the original allows Run")
+    try write("student edit", to: copied)
+    try write("four", to: source)
+    try fm.moveItem(at: copy, to: copy.deletingLastPathComponent().appendingPathComponent("Kept.swiftpm"))
+    try await run()
+    try require(try String(contentsOf: copied, encoding: .utf8) == "four", "renaming the copy allows Run")
+    let link = root.appendingPathComponent("Link.swift")
+    try fm.createSymbolicLink(at: link, withDestinationURL: source)
+    try await refused("Run won't copy links")
+    try fm.removeItem(at: link)
+    let leftovers = try fm.contentsOfDirectory(atPath: copy.deletingLastPathComponent().path)
+    try require(Set(leftovers) == [".baseline", "Kept.swiftpm", "Quiz - Run.swiftpm"],
+      "failed copies leave nothing behind")
+  }
   static func runFeedback(_ root: URL, storage: URL) async throws {
     let space = Workspace(root, access: Access(root), storage: storage)
     let chat = space.chats[0]
@@ -262,10 +341,10 @@ import SwiftUI
     var destinations: [URL] = []
     func launch(_ project: Workspace, reopen: Bool = false, supportsSwitch: Bool = true) async throws {
       try await project.handOff { _ in
-        await launchLibrary.openPlayground(project, reopen: reopen, open: { url in
+        try await launchLibrary.openPlayground(project, reopen: reopen, open: { url in
           destinations.append(url)
           return url.isFileURL || supportsSwitch
-        }, showMenu: { _ in false })
+        }, showMenu: { _ in false }, documents: root.deletingLastPathComponent())
       }
     }
     try await launch(space)
@@ -453,6 +532,35 @@ import SwiftUI
     }
   }
 
+  static func planControls() throws {
+    func question(_ extra: String) -> PlanQuestion? {
+      guard case .questions(let items) = PlanReply.parse(
+        #"{"type":"questions","questions":[{"id":"q","prompt":"P",\#(extra)}]}"#) else { return nil }
+      return items.first
+    }
+    try require(question(#""control":"range","minimum":9,"maximum":3,"options":[]"#) == nil,
+      "reject broken range")
+    let pair = #""options":[{"id":"a","label":"Add"},{"id":"b","label":"Times"}]"#
+    guard let range = question(#""control":"range","minimum":3,"maximum":9,"options":[]"#),
+      let multi = question(#""control":"multi","# + pair), let unknown = question(#""control":"dial","# + pair)
+    else { throw Issue("Missing setting controls") }
+    var pending = PendingPlanQuestions(id: UUID())
+    pending.answers["q"] = .number(10)
+    try require(pending.answer(for: range) == nil, "range rejects outside values")
+    pending.answers["q"] = .number(9)
+    try require(pending.answer(for: range) == "9", "range answer")
+    pending.answers["q"] = .multiple(["b", "a"])
+    try require(pending.answer(for: multi) == "Add, Times" && pending.answer(for: unknown) == nil,
+      "several choices only where allowed")
+    pending.answers["q"] = .multiple([])
+    try require(pending.answer(for: multi) == nil, "at least one choice")
+    pending.answers["q"] = .choice("a")
+    try require(pending.answer(for: unknown) == "Add", "unknown control falls back to choices")
+    pending.answers["q"] = .number(9)
+    let saved = try JSONDecoder().decode(PendingPlanQuestions.self, from: JSONEncoder().encode(pending))
+    try require(saved == pending && saved.message(for: [range]) == "P\n9", "number answer survives saving and is sent")
+  }
+
   static func versions(in tmp: URL) async throws {
     let fm = FileManager.default
     let root = tmp.appendingPathComponent("Versions/Test.swiftpm")
@@ -524,6 +632,90 @@ import SwiftUI
     try require(check.terminationStatus == 0, "desktop Git validates local commits")
   }
 
+  static func invalidCalls(_ root: URL, storage: URL, port: String) async throws {
+    let space = Workspace(root, access: Access(root), storage: storage)
+    try await space.load()
+    let chat = space.chats[0]
+    var service = Provider(custom: true, base: "http://127.0.0.1:" + port + "/v1", model: "bad-plan")
+    chat.data.mode = .plan
+    chat.data.draft = "Restyle the app"
+    try require(space.enqueue(chat, provider: service), "start Plan with malformed tool fixture")
+    await space.job?.value
+    try require(space.current == nil && chat.data.entries.last?.planReply?.isFinished == true
+      && chat.data.entries.filter { $0.text == "Read Package.swift" }.count == 1,
+      "Plan corrects non-string arguments without repeating the prior read")
+    service.model = "bad-batch"
+    chat.data.mode = .agent
+    chat.data.draft = "Add a file"
+    try require(space.enqueue(chat, provider: service), "start malformed batch fixture")
+    await space.job?.value
+    let content = try await space.disk.read("Unexpected.swift")
+    try require(content == nil && space.paused?.contains("invalid tool calls") == true
+      && chat.data.entries.filter { $0.text.hasPrefix("Asking the AI to correct") }.count == 3,
+      "invalid batch stops after two corrections without partial writes")
+  }
+
+  static func selectedPlan(_ root: URL, storage: URL, port: String) async throws {
+    let service = Provider(custom: true, base: "http://127.0.0.1:" + port + "/v1", model: "selected-plan")
+    let space = Workspace(root, access: Access(root), storage: storage)
+    try await space.load()
+    let chat = space.chats[0]
+    let blue = Entry(role: "assistant", text: "Make it blue.", planReply: .plan("Make it blue."), mode: .plan)
+    let red = Entry(role: "assistant", text: "Make it red.", planReply: .plan("Make it red."), mode: .plan)
+    chat.data.entries = [Entry(role: "user", text: "Pick a color"), blue]
+    chat.data.prepareBuild(blue)
+    space.foreground = false
+    try require(space.enqueue(chat, provider: service), "queue selected plan")
+    chat.data.entries.append(red)
+    try require(space.persist(), "save queue after another plan arrives")
+    let restored = Workspace(root, access: Access(root), storage: storage)
+    try await restored.load()
+    try require(restored.waiting.first?.planID == blue.id, "restore selected plan ID")
+    restored.resumeQueue()
+    await restored.job?.value
+    let target = restored.chats[0]
+    guard let reply = target.data.entries.last, reply.text == "Blue selected",
+      let action = target.data.entries.last(where: { $0.role == "user" }) else {
+      throw Issue("Wrong plan after reload")
+    }
+    try require(action.planID == blue.id && action.text == "Build this plan",
+      "older plan appears once in request and chat shows only the action")
+    let copy = restored.branch(target, from: reply)
+    try require(copy.data.draftPlanID == blue.id, "retry keeps selected plan")
+    copy.data.draft = "Do something else"
+    try require(copy.data.draftPlanID == nil, "editing the retry clears the selection")
+    let edit = restored.branch(target, from: action)
+    try require(edit.data.draft.contains(blue.text), "editing opens the selected plan")
+    target.data.entries += (1...10).map { Entry(role: "user", text: "Follow-up \($0)") }
+    target.data.prepareBuild(blue)
+    try require(restored.enqueue(target, provider: service), "queue plan outside recent history")
+    await restored.job?.value
+    try require(target.data.entries.last?.text == "Blue selected", "old plan survives history limit")
+    target.data.prepareBuild(red)
+    target.data.entries.removeAll { $0.id == red.id }
+    try require(!restored.enqueue(target, provider: service), "missing plan cannot build a different plan")
+  }
+
+  static func pairedBuild(_ tmp: URL, port: String) async throws {
+    let root = tmp.appendingPathComponent("Pair.swiftpm")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    for (path, text) in [("Package.swift", "manifest"), ("One.swift", "one"), ("Two.swift", "two")] {
+      try text.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
+    }
+    let space = Workspace(root, access: Access(root), storage: tmp)
+    try await space.load()
+    let chat = space.chats[0]
+    chat.data.mode = .agent
+    chat.data.draft = "Uppercase both files."
+    let provider = Provider(custom: true, base: "http://127.0.0.1:" + port + "/v1", model: "paired")
+    try require(space.enqueue(chat, provider: provider), "enqueue paired Build")
+    await space.job?.value
+    let one = try await space.disk.read("One.swift")
+    let two = try await space.disk.read("Two.swift")
+    try require(space.log.last?.text == "Both saved" && one == "ONE" && two == "TWO"
+      && space.history.count == 2 && space.runs.count == 1, "paired reads and edits keep one Build run")
+  }
+
   static func main() async throws {
     try require(Change.diff("a\nb\nc", "a\nd\nc") == ["  Line 2", "- b", "+ d"], "net line diff")
     let fm = FileManager.default
@@ -544,9 +736,16 @@ import SwiftUI
     func write(_ path: String, _ value: String) throws {
       try value.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
     }
+    if let port = CommandLine.arguments.dropFirst().first {
+      try await invalidCalls(root, storage: tmp.appendingPathComponent("InvalidCalls"), port: port)
+      try await selectedPlan(root, storage: tmp.appendingPathComponent("PlanSelection"), port: port)
+      try await pairedBuild(tmp.appendingPathComponent("BatchChecks"), port: port)
+    }
     try await versions(in: tmp.appendingPathComponent("VersionChecks"))
+    try await runCopies(tmp.appendingPathComponent("Run Copies"))
     try await runFeedback(root, storage: tmp.appendingPathComponent("Feedback"))
     try await screenshotTest()
+    try planControls()
     try write("ContentView.swift", "hello")
     try write("Secrets.swift", "forbidden")
     try write("private.pem", "forbidden")
@@ -815,6 +1014,29 @@ import SwiftUI
         id: record.id, path: elsewhere, fingerprint: "old", grant: nil, child: nil,
         app: "student.other")
       try require((try? other2.resolve(home: tmp)) == nil, "another app with the same name is refused")
+      // Opening a package whose original can't be found offers to reconnect its history.
+      let restored = tmp.appendingPathComponent("Restored.swiftpm")
+      try fm.copyItem(at: saved, to: restored)
+      try require(library.match(restored) == nil && library.lost(restored, home: tmp) == nil,
+        "a copy starts fresh while the original exists")
+      let trash = tmp.appendingPathComponent(".Trash")
+      try fm.createDirectory(at: trash, withIntermediateDirectories: true)
+      try fm.moveItem(at: saved, to: trash.appendingPathComponent("Saved.swiftpm"))
+      try require(library.lost(restored, home: tmp)?.id == before.id, "a deleted original counts as missing")
+      try fm.removeItem(at: trash)
+      try require(library.lost(restored, home: tmp)?.id == before.id, "a missing project is offered")
+      let stranger = try Starter.counter.create(name: "Stranger", in: tmp)
+      try require(library.lost(stranger, home: tmp) == nil, "another app isn't offered that history")
+      let early = Library(storage: tmp.appendingPathComponent("early"))
+      early.recent = [RecentProject(
+        id: UUID(), path: stranger.path, fingerprint: "old", grant: nil, child: nil)]
+      try require(early.match(stranger) == nil && early.lost(stranger, home: tmp) != nil,
+        "early records ask before reconnecting")
+      let linked = try await library.open(
+        restored, grant: Access(restored), link: library.lost(restored, home: tmp))
+      try require(linked.id == before.id && library.match(restored)?.id == before.id
+        && library.recent.filter { $0.id == before.id }.count == 1, "reconnecting keeps one history")
+      try await library.close(linked)
       let moved = tmp.appendingPathComponent("Renamed.swiftpm")
       try await library.close(second)
       try fm.moveItem(at: other, to: moved)

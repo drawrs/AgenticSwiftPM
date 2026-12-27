@@ -136,9 +136,23 @@ struct Studio: View {
       }
     }
     ToolbarItem(placement: .primaryAction) {
-      Button("Run", systemImage: "play.fill") { play() }
-        .buttonStyle(.glassProminent).keyboardShortcut("r")
-        .accessibilityHint("Opens your app in Swift Playground")
+      Group {
+        if space.disk.isLocal() {
+          Button("Run", systemImage: "play.fill") { play() }
+        } else {
+          // Toolbars reduce a Label to its icon. A stack keeps the title visible.
+          Button { play() } label: {
+            HStack(spacing: 4) {
+              Image(systemName: "play.fill").accessibilityHidden(true)
+              Text("Run Copy")
+            }
+          }
+        }
+      }
+      .disabled(space.openingProject)
+      .buttonStyle(.glassProminent).keyboardShortcut("r")
+      .accessibilityHint(space.disk.isLocal() ? "Opens your app in Swift Playground"
+        : "Opens a local preview in Swift Playground. Edit the original here.")
     }.visibilityPriority(.high)
     if !(compact && editing) {
       ToolbarItem(placement: .primaryAction) {
@@ -176,7 +190,7 @@ struct Studio: View {
   func play(chat: Conversation? = nil, entry: UUID? = nil, reopen: Bool = false) {
     perform {
       try await space.handOff(chat: chat, entry: entry) { _ in
-        await library.openPlayground(space, reopen: reopen,
+        try await library.openPlayground(space, reopen: reopen,
           open: { await UIApplication.shared.open($0) }, showMenu: { OpenIn.show($0) })
       }
     }

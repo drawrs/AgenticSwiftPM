@@ -37,8 +37,13 @@ struct PlanQuestionCard: View {
           VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: question.prompt).font(.headline).fixedSize(horizontal: false, vertical: true)
               .accessibilityAddTraits(.isHeader).padding(.bottom, 4)
-            ForEach(question.options) { option in
-              choice(option)
+            controls
+            if let example = question.example, example.contains("{answer}"),
+              let answer = pending.answer(for: question) {
+              Label {
+                Text(verbatim: example.replacingOccurrences(of:"{answer}", with:answer))
+              } icon: { Image(systemName:"eye") }
+              .font(.callout).padding(12).background(.quaternary, in:.rect(cornerRadius:12))
             }
             customField
           }
@@ -79,16 +84,49 @@ struct PlanQuestionCard: View {
     if last { submit() } else { pending.step += 1 }
   }
 
+  @ViewBuilder private var controls: some View {
+    let item = question
+    if let range = item.bounds {
+      let value = Binding<Int>(get: {
+        if case .number(let n) = pending.answers[item.id] { return n }
+        return range.lowerBound
+      }, set: { pending.answers[item.id] = .number($0) })
+      Stepper("\(value.wrappedValue)", value:value, in:range)
+        .accessibilityLabel(item.prompt).accessibilityValue(String(value.wrappedValue))
+        .onAppear { if pending.answers[item.id] == nil { value.wrappedValue = range.lowerBound } }
+      if case .custom = pending.answers[item.id] {
+        Button("Use \(value.wrappedValue)") { pending.answers[item.id] = .number(value.wrappedValue) }
+      }
+    } else if item.control == "toggle", item.options.count == 2 {
+      let toggle = Binding<Bool>(get:{
+        pending.answers[item.id] == .choice(item.options[1].id)
+      }, set:{ pending.answers[item.id] = .choice(item.options[$0 ? 1 : 0].id) })
+      Toggle(item.options[1].label, isOn:toggle)
+        .padding(.trailing, 4) // The scroll view clips the switch's edge.
+        .onAppear { if pending.answers[item.id] == nil { toggle.wrappedValue = false } }
+    } else {
+      ForEach(item.options) { option in choice(option) }
+    }
+  }
+
   private func choice(_ option: PlanQuestion.Option) -> some View {
     let selected: Bool
     if case .choice(let id) = pending.answers[question.id] { selected = id == option.id }
+    else if case .multiple(let ids) = pending.answers[question.id] { selected = ids.contains(option.id) }
     else { selected = false }
     return Button {
       editing = false
-      pending.answers[question.id] = .choice(option.id)
+      if question.control == "multi" {
+        var ids = [String]()
+        if case .multiple(let old) = pending.answers[question.id] { ids = old }
+        if selected { ids.removeAll { $0 == option.id } } else { ids.append(option.id) }
+        pending.answers[question.id] = .multiple(ids)
+      } else { pending.answers[question.id] = .choice(option.id) }
     } label: {
       HStack(spacing: 12) {
-        radio(selected)
+        if question.control == "multi" {
+          Image(systemName:selected ? "checkmark.square.fill" : "square").foregroundStyle(.tint)
+        } else { radio(selected) }
         VStack(alignment: .leading, spacing: 2) {
           Text(verbatim: option.label).fixedSize(horizontal: false, vertical: true)
           if question.recommended == option.id {

@@ -6,9 +6,9 @@ Open `Agentic SwiftPM.xcodeproj` in Xcode and run the Agentic SwiftPM scheme on 
 
 ## Workspace
 
-1. Choose **New Project** and start from Blank, Tap Counter, Quiz or Drawing Pad. New projects are saved in the app's folder, shown in Files under On My iPad. To use an existing Swift Playgrounds app ending in `.swiftpm`, choose **Open Project**, or **Open Folder** for its immediate parent.
-2. Projects open in **Chat**. Switch to **Code** to edit by hand. The sidebar lists chats or files, and the side panel shows changes or the chat. Use **Projects** in the sidebar to switch projects; active tasks keep running.
-3. **Apple On-Device** is the default for new users and anyone without saved settings. Existing service choices are preserved. On supported devices with Apple Intelligence enabled, it works offline without a key. You can edit projects without AI. To change services, open **Settings**.
+1. Choose **New Project** and start from Blank, Tap Counter, Quiz or Drawing Pad. New projects are saved in the app's folder, shown in Files under On My iPad. To use an existing Swift Playgrounds app ending in `.swiftpm`, choose it in the file browser on the launch screen. **Recents** lists projects you opened lately.
+2. Projects open in **Chat**. Switch to **Code** to edit by hand. The sidebar lists chats or files, and the side panel shows changes or the chat. Use **Projects** in the sidebar to switch projects, open another one, or return to the launch screen with **All Projects**. Active tasks keep running.
+3. **Apple On-Device** is the default for new users and anyone without saved settings. Existing service choices are preserved. On supported devices with Apple Intelligence enabled, it works offline without a key. You can edit projects without AI. To change services, open **Settings** from the launch screen or the toolbar menu.
 
    If Apple On-Device runs out of context, stalls on file access questions, or reaches 32 steps, **Up Next** opens with retry options. When available, **Use Apple Cloud for This Task** sends the request, recent chat, attachments and requested project files to Apple Private Cloud Compute. Review any completed changes first. The retry keeps the same task and undo history. Later tasks, including **Apply Fix**, keep their own provider. To stay local, choose **Stay On-Device and Edit** or **Review Error Again** to revise the request in a new chat. Selecting Cloud in Settings separately makes it the ongoing preference. Cloud requires network access, has a daily quota, and needs the Apple-granted `com.apple.developer.private-cloud-compute` entitlement.
 
@@ -29,7 +29,7 @@ Open `Agentic SwiftPM.xcodeproj` in Xcode and run the Agentic SwiftPM scheme on 
 
 Type `/fix`, `/ask`, `/plan`, `/build` or `/check` followed by a space and a message. `/agent` and `/review` still work. Type `@` and choose a file, or use the plus button. In Code, select text and use **Explain This** or **Attach**. This captures the exact selected text, even before saving. The AI flags outdated excerpts. The editor autosaves after a short delay.
 
-In **Plan**, questions appear above the message box when the model returns structured choices. Pick an option or type your own answer. Use **Next** and **Back** to review your answers, then **Submit** to send them together. Collapse the card and choose **Answer** to resume later. Sending a new message replaces the pending questions. Plain replies stay in chat. Only a structured, finished plan offers **Build This Plan**.
+In **Plan**, questions appear above the message box when the model returns structured choices. Pick one or several options, turn a setting on or off, choose a number, or type your own answer. Some questions show an example that changes with your answer. Use **Next** and **Back** to review your answers, then **Submit** to send them together. Collapse the card and choose **Answer** to resume later. Sending a new message replaces the pending questions. Plain replies stay in chat. Only a structured, finished plan offers **Build This Plan**. The chat shows “Build this plan” and remembers which plan you chose, even when newer messages arrive before the task starts.
 
 In **Build**, Apple On-Device can list, search and read project files without asking. If it pauses to ask about file access, the app continues in the same session. The app shows tool progress and the final answer. Questions about design choices still appear in chat. If the model keeps asking without using tools, **Up Next** offers recovery options. Cloud use still requires approval.
 
@@ -42,6 +42,8 @@ In other modes, the plus button can attach up to four pictures to a message: fro
 ### Build → Run → Fix
 
 Choose **Run** beside the latest completed change in chat. Run saves open edits. The first Run sends the project to Swift Playground. Repeat runs for the same project try to switch back without opening another window. If Swift Playground shows the wrong project or you closed its window, choose **Reopen Project in Swift Playground** from the toolbar menu. If an **Open In** menu appears, choose Swift Playgrounds. **Tap Run inside Swift Playgrounds** to try the app. If saving or opening fails, resolve the problem and try Run again.
+
+Swift Playground can't open projects sent from outside the Agentic SwiftPM folder, such as those in iCloud Drive. For these, the toolbar button says **Run Copy**. It opens a local copy named “*Project* - Run” from the **Run Previews** folder. Keep editing the original here. Each Run refreshes the copy and, like other projects, switches back to its open window. Edits made to the copy in Swift Playground don't come back to the original. If the copy has been edited, Run stops instead of replacing it. Rename the copy in Files to keep those edits, then run again.
 
 Answer **How did it go?** in split view or when you return to that chat. Opening the project or showing a menu never counts as a test result. The toolbar and Command-R still open the project without asking.
 
@@ -90,22 +92,24 @@ Each project's Git history stays in the app's Application Support folder on this
 
 Use **History** to inspect the files changed by an earlier task. **Undo changes** compares files and unsaved drafts with checkpoints. Choose how to resolve conflicts and confirm the complete list. Restoring can discard later edits or delete a file created by the selected task. Writes are coordinated per file. An external edit or I/O failure may interrupt recovery after some files have been restored. Keep independent backups.
 
-The library remembers package access and verifies file identity. If a package moves or access expires, use **Find Project** or **Find Its Folder**. Confirm that you selected the original project before reconnecting its history. Keep older history only when the package at the old path is the original. The legacy journal remains available during migration.
+The library remembers package access and verifies file identity. If a package moves and the app doesn't recognize it, open it from its new location. When it has the same app ID as a project that can't be found, the app asks whether it is the same one. Choose **Yes, Keep My History** to reconnect its chats and history, or **Start Fresh** if it is a different project. Keep older history only when the package at the old path is the original. The legacy journal remains available during migration.
 
 The app keeps credentials in Keychain. For ChatGPT these are sign-in tokens, your email address and a random ID for this installation. Requests ask OpenAI not to store the reply. Project records, chats, drafts, queued prompts, pending requests, and checkpoint contents are stored locally in Application Support. Recent conversation messages, attachments and requested project contents go to the chosen provider. Switching providers requires consent before transferring previous context, except to Apple On-Device, which keeps everything on the iPad. Hidden files, common credential names, links and build directories are excluded. Ordinary source files can still contain sensitive text. Only attach material you intend to share. The AI is told to keep replies suitable for ages 12 to 18, but this is guidance to the model and not a content filter. Before using the app in a school, check the provider's minimum age, data terms and spending limits. Files must be UTF-8 text up to 1 MB each.
 
 ## Verification
 
+For the offline token benchmark, run `bash Benchmarks/run.sh > /tmp/agentic-replay.csv`. See the [token efficiency audit](Benchmarks/README.md) for baseline results and measurement limits.
+
 Run `bash Tests/run.sh` on macOS with Xcode and Python 3. The suite compiles the core Swift files, creates disposable packages, and uses loopback Chat Completions, Responses and sign-in fixtures without real credentials. It needs port 1455, 1457 or 1459 to be free.
 
 For device validation, repeat these checks with two disposable projects in both On My iPad and iCloud Drive.
 
-1. Create a project from each starter, tap Run, then edit it here. Confirm Swift Playgrounds shows the same files and not a copy. Repeat Run from chat and with Command-R. Check the window count and confirm the latest edit appears. Close the Playground window and test **Reopen Project in Swift Playground**.
+1. In On My iPad, create a project from each starter, tap Run, then edit it here. Confirm Swift Playgrounds shows the same files and not a copy. For the iCloud Drive project, confirm **Run Copy** opens the “- Run” copy and that a repeat Run shows the latest edit. Repeat Run from chat and with Command-R. Check the window count and confirm the latest edit appears. Close the Playground window and test **Reopen Project in Swift Playground**.
 2. Open the same package directly, through its parent, and in another window. Confirm a shared queue. Verify that same-named packages in different locations remain independent.
 3. Switch between Chat and Code, resize panels, use split view, rotate, and try the keyboard shortcuts. Check the draft, selection, active chat and progress.
 4. Run Plan → Build This Plan → Check while the other project works. Verify that the read-only modes do not save or change files. Build the edited project in Swift Playgrounds.
 5. Modify a file outside the app, preview selective undo, cancel, then resolve a conflict. Verify the unrelated changes survive.
-6. Interrupt after a write, reopen, review the paused queue, and resume. Check for duplicate changes. Move the package and confirm the library reconnects or offers manual recovery.
+6. Interrupt after a write, reopen, review the paused queue, and resume. Check for duplicate changes. Move the package and confirm that opening it from the launch screen keeps its history. Then copy it, delete the original, open the copy, and confirm the app offers to keep the history.
 7. In a disposable Tap Counter project, introduce a misspelled variable and run it. Try both pasted text and a screenshot in Fix My Error. Correct the preview and verify the explanation leaves the code untouched. Change the file externally and confirm Apply Fix pauses. Repeat with a fresh explanation, apply once, run the same package again, and undo. Check an unrelated edit survives.
 8. On an eligible iPad, try a request larger than the local context window. Decline cloud use, then repeat and approve it. Verify a queued local task stays local, including after relaunch. Check the unavailable and quota messages on a device where those conditions apply.
 

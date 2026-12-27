@@ -68,6 +68,12 @@ nonisolated struct Provider: Codable, Equatable {
     }
     guard status == errSecSuccess else { throw Issue("Keychain error \(status)") }
   }
+  func completionBody(_ messages: [JSON], tools: [JSON], stream: Bool) -> JSON {
+    var body: JSON = ["model": name, "messages": messages, "tools": tools]
+    if stream { body["stream"] = true }
+    return body
+  }
+
   func endpoint() throws -> URL {
     guard let url = URL(string: address), let host = url.host, !host.isEmpty,
       url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
@@ -235,9 +241,9 @@ struct Client {
     request.setValue("AgenticSwiftPM/1.0", forHTTPHeaderField: "User-Agent")
     request.setValue(sessionID, forHTTPHeaderField: "x-opencode-session")
     if !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
-    var body: JSON = ["model": provider.name, "messages": messages, "tools": tools]
-    if streamOverride ?? !provider.custom {
-      body["stream"] = true
+    let stream = streamOverride ?? !provider.custom
+    let body = provider.completionBody(messages, tools: tools, stream: stream)
+    if stream {
       request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
     }
     request.httpBody = try JSONSerialization.data(withJSONObject: body)

@@ -9,9 +9,19 @@ struct PlanQuestion: Codable, Identifiable {
   let prompt: String
   let options: [Option]
   let recommended: String?
+  var control: String?
+  var minimum: Int?
+  var maximum: Int?
+  var example: String?
+
+  var bounds: ClosedRange<Int>? {
+    guard control == "range", let minimum, let maximum, minimum >= 0,
+      minimum < maximum, maximum <= 1000 else { return nil }
+    return minimum...maximum
+  }
 
   var valid: Bool {
-    !id.isBlank && !prompt.isBlank && !options.isEmpty
+    !id.isBlank && !prompt.isBlank && (!options.isEmpty || bounds != nil)
       && Set(options.map(\.id)).count == options.count
       && options.allSatisfy { !$0.id.isBlank && !$0.label.isBlank }
       && (recommended == nil || options.contains { $0.id == recommended })
@@ -33,6 +43,9 @@ enum PlanReply: Codable {
     When a decision matters, ask focused questions together. Example:
     {"type":"questions","questions":[{"id":"q1","prompt":"Where should notes live?","options":[{"id":"a","label":"On this device"},{"id":"b","label":"In iCloud"}],"recommended":"a"}]}
     Use unique string IDs, short choices and optional recommended option ID. The app adds custom input.
+    For settings you may add control "multi" for multiple choices, "toggle" with options off then on,
+    or "range" with minimum and maximum integers from 0 to 1000 and options:[].
+    For a live example add "example":"Question 1 of {answer}" with {answer} for the chosen value.
     Use submitted answers. New instructions replace unanswered questions. When ready, return
     {"type":"plan","markdown":"..."} with the actual ordered implementation and verification steps.
     Never put questions awaiting an answer in a finished plan. No text outside the JSON.
@@ -64,6 +77,8 @@ struct PendingPlanQuestions: Codable, Identifiable, Equatable {
   enum Answer: Codable, Equatable {
     case choice(String)
     case custom(String)
+    case multiple([String])
+    case number(Int)
   }
   let id: UUID // Assistant entry that owns this set.
   var step = 0
@@ -73,6 +88,11 @@ struct PendingPlanQuestions: Codable, Identifiable, Equatable {
   func answer(for question: PlanQuestion) -> String? {
     switch answers[question.id] {
     case .choice(let id): return question.options.first { $0.id == id }?.label
+    case .multiple(let ids):
+      let selected = question.options.filter { ids.contains($0.id) }
+      guard question.control == "multi", !ids.isEmpty, selected.count == ids.count else { return nil }
+      return selected.map(\.label).joined(separator:", ")
+    case .number(let value): return question.bounds?.contains(value) == true ? String(value) : nil
     case .custom(let text): return text.isBlank ? nil : text.trimmingCharacters(in: .whitespacesAndNewlines)
     case nil: return nil
     }
