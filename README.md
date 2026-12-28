@@ -2,6 +2,20 @@
 
 An app for students aged 12 to 18 to make Swift Playgrounds apps with help from AI. The AI makes a change, then explains it. Students can see, edit and undo every change.
 
+![A tour of Agentic SwiftPM on iPad](docs/screenshots/tour.gif)
+
+| Start a project | Ask for a change |
+| --- | --- |
+| ![Launch screen](docs/screenshots/home.png) | ![Empty chat](docs/screenshots/chat.png) |
+| **See what changed** | **Edit by hand** |
+| ![Reply with a diff of the change](docs/screenshots/changes.png) | ![Code editor](docs/screenshots/code.png) |
+| **Approve web access** | **Choose an AI service** |
+| ![Web search permission prompt](docs/screenshots/permission.png) | ![Settings](docs/screenshots/settings.png) |
+
+[Watch a demo on a real iPad](docs/demo/ipad/fireworks-ipad.mp4): two prompts build a fireworks show that runs in Swift Playground.
+
+![The finished fireworks show](docs/demo/ipad/06-grand-finale.png)
+
 ## Getting started
 
 You need Xcode 27 or later, and iPadOS or iOS 27 or later on a device or in Simulator.
