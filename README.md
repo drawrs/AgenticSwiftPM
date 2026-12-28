@@ -2,7 +2,20 @@
 
 An app for students aged 12 to 18 to make Swift Playgrounds apps with help from AI. The AI makes a change, then explains it. Students can see, edit and undo every change.
 
-Open `Agentic SwiftPM.xcodeproj` in Xcode and run the Agentic SwiftPM scheme on iPadOS or iOS 27 or later. Installing on a device requires a valid signing identity. The app writes directly to the open project.
+## Getting started
+
+You need Xcode 27 or later, and iPadOS or iOS 27 or later on a device or in Simulator.
+
+1. Clone the repository and open `Agentic SwiftPM.xcodeproj`. Xcode fetches the Swift packages on first open.
+2. Run the Agentic SwiftPM scheme. The app writes directly to the project you open in it.
+
+To run on your own device, change these in the target's **Signing & Capabilities** tab:
+
+- **Team**: choose your own.
+- **Bundle Identifier**: use one that you own.
+- **Private Cloud Compute**: Apple grants `com.apple.developer.private-cloud-compute` to individual accounts on request. Without it, remove that key from `Agentic SwiftPM.entitlements`. Apple Cloud is then unavailable.
+
+No API key is included. Add your own in **Settings**, or use Apple On-Device.
 
 ## Workspace
 
@@ -184,3 +197,13 @@ For device validation, repeat these checks with two disposable projects in both 
 2. Ask Build to introduce a misspelled score variable. Run, choose **I got an error**, and review the recognized screenshot text. Send, then type unsent notes before **Apply Fix**. Confirm **Run Again** opens the same project and preserves the notes.
 3. Build a version that increments twice. Choose **Something isn’t right**. In Ask, enter “I expected one point. One correct answer added two.” Confirm the explanation leaves files alone. Request a Build to correct it and run again.
 4. Repeat with a draft and with a picture attached. Cancel the new chat prompt, then accept it. Confirm the original composer stays intact. Switch chats and projects during opening, tap Run repeatedly, and check that only the originating chat shows one question. Close and reopen the project to check that it expires.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE). The app uses [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) (MIT), [swift-markdown](https://github.com/swiftlang/swift-markdown) (Apache 2.0) and [swift-cmark](https://github.com/swiftlang/swift-cmark) (BSD and MIT), each under its own license.
+
+Apple, iPad, Swift and Swift Playgrounds are trademarks of Apple Inc. This project is not affiliated with or endorsed by Apple or any AI or search provider.
