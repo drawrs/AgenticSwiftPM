@@ -41,6 +41,19 @@ When the AI has inspected the code and proposed a fix, **Apply Fix** submits a s
 
 In other modes, the plus button can attach up to four pictures to a message: from Photos, from Files, or a copied one. They are shrunk before sending, and location and camera details are removed. The AI service must accept images. Do not share photos of people or anything showing personal details.
 
+### Install and use AI skills
+
+1. Open **Settings → Skills**. Paste a public HTTPS GitHub repository, folder, Markdown file or raw Markdown link and tap **Preview GitHub link**. You can also choose a local Markdown or ZIP file. For private repositories, export the files yourself and use the local picker.
+2. Review the instructions and supporting files. Select individual skills or **Select All**. **Show Other Markdown Files** reveals ordinary Markdown. Fill in missing names and descriptions. Describe when the skill should be used and include words you expect to type.
+3. Tap **Install**. When a name is already in use, **Replace** updates it across projects, **Keep Both** adds a numbered copy, and **Skip** leaves it alone. Swipe left on an installed skill to remove it everywhere.
+4. In chat, choose **+ → Skills** to pin a skill. Tap a pin to unpin it. Pins stay in that chat. For each message the app matches words locally and offers the AI up to four other relevant skills. The reply shows which ones it activated.
+
+Only import instructions you trust. Your chosen service receives pinned instructions and shortlisted names and descriptions. It can request shortlisted instructions and read files from active skills. The app keeps instructions for queued messages tied to the version selected when you sent them. Removing a skill stops pending requests that reference it. Skip those requests and send them again.
+
+A standard skill has a UTF-8 `SKILL.md` with a name and description between `---` lines. Package its `references/` and `assets/` folders alongside it. The AI can read UTF-8 resources, including code templates. Binary files are retained but the text tool cannot display them. The app never executes bundled scripts.
+
+GitHub preview downloads one repository snapshot, even for a folder or file. Use a smaller ZIP if the repository exceeds the limits. The importer accepts up to 24 MiB per download, 4,096 ZIP entries, 8 MiB per extracted file and 48 MiB expanded. Individual Markdown instructions must be at most 1 MiB. Avoid symbolic links and paths outside the archive.
+
 ### Research in Ask and Build
 
 Try “Cari tahu update SwiftUI di WWDC 2026 lalu buatkan sample codenya”. Ask shows a sample in chat. Build can add a Swift file to the open project. Open the cited page to check availability and test the example in your SDK. Conference examples can use names from prerelease SDKs.
@@ -128,12 +141,13 @@ The Xcode target follows the folders under `Agentic SwiftPM/`.
 | `Features/Launch/` | Project browser, welcome screen, new project flow and launch animation |
 | `Features/Studio/` | Workspace layout, editor, change review and version history |
 | `Features/Chat/` | Conversation sidebar, transcript, composer and plan questions |
-| `Features/Settings/` | Model selection, key scanning and ChatGPT sign-in views |
+| `Features/Settings/` | Skill management, model selection, key scanning and ChatGPT sign-in views |
+| `Core/Skills/` | GitHub and file imports, shared skill library, discovery and scoped resource access |
 | `Core/Projects/` | Package access, recent projects, starters and version storage |
 | `Core/Workspace/` | Editing state, conversations, task execution, recovery and undo |
 | `Core/Providers/` | Model adapters, network clients, credentials and sign-in |
 
-Both command-line runners compile `Core/*/*.swift` on macOS. Place shared logic directly in a Core subfolder and keep iPad-specific views in Features. The test runner picks up `Tests/*Checks.swift`. Add related checks in an extension of `Checks` and call them from the runner in `Tests/Checks.swift`.
+The command-line runners use SwiftPM to build ZIPFoundation from `Tests/Dependencies` and require network access for the first fetch. Both runners compile `Core/*/*.swift` on macOS. Place shared logic directly in a Core subfolder and keep iPad-specific views in Features. The test runner picks up `Tests/*Checks.swift`. Add related checks in an extension of `Checks` and call them from the runner in `Tests/Checks.swift`.
 
 ## How AI services connect
 

@@ -3,7 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-xcrun swiftc -parse-as-library -default-isolation MainActor -D TOKEN_BENCHMARK \
+source Tests/dependencies.sh
+xcrun swiftc "${zip_flags[@]}" -parse-as-library -default-isolation MainActor -D TOKEN_BENCHMARK \
   "Agentic SwiftPM"/Core/*/*.swift \
   Benchmarks/TokenReplay.swift -o "$work/replay"
 for run in 1 2; do

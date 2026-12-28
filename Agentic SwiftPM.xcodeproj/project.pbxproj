@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		36F7121930DEA4450068D3D5 /* Markdown in Frameworks */ = {isa = PBXBuildFile; productRef = 36F7121830DEA4450068D3D5 /* Markdown */; };
+		A0F7121930DEA4450068D3D5 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = A0F7121830DEA4450068D3D5 /* ZIPFoundation */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -27,6 +28,7 @@
 			isa = PBXFrameworksBuildPhase;
 			files = (
 				36F7121930DEA4450068D3D5 /* Markdown in Frameworks */,
+				A0F7121930DEA4450068D3D5 /* ZIPFoundation in Frameworks */,
 			);
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -67,6 +69,7 @@
 			name = "Agentic SwiftPM";
 			packageProductDependencies = (
 				36F7121830DEA4450068D3D5 /* Markdown */,
+				A0F7121830DEA4450068D3D5 /* ZIPFoundation */,
 			);
 			productName = MyApp;
 			productReference = 000000000000000000000120 /* Agentic SwiftPM.app */;
@@ -98,6 +101,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				36F7121730DEA4440068D3D5 /* XCRemoteSwiftPackageReference "swift-markdown" */,
+				A0F7121730DEA4440068D3D5 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
 			);
 			preferredProjectObjectVersion = 90;
 			productRefGroup = 000000000000000000000020 /* Products */;
@@ -380,6 +384,14 @@
 				minimumVersion = 0.9.0;
 			};
 		};
+		A0F7121730DEA4440068D3D5 /* XCRemoteSwiftPackageReference "ZIPFoundation" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/weichsel/ZIPFoundation";
+			requirement = {
+				kind = exactVersion;
+				version = 0.9.21;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -387,6 +399,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 36F7121730DEA4440068D3D5 /* XCRemoteSwiftPackageReference "swift-markdown" */;
 			productName = Markdown;
+		};
+		A0F7121830DEA4450068D3D5 /* ZIPFoundation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A0F7121730DEA4440068D3D5 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
+			productName = ZIPFoundation;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

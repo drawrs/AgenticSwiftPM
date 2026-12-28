@@ -35,6 +35,9 @@ struct SettingsView: View {
     NavigationStack {
       Form {
         Section {
+          NavigationLink { SkillsView() } label: { Label("Skills", systemImage: "sparkles") }
+        }
+        Section {
           Picker("AI service", selection: service) {
             Text("Apple").tag(Service.apple)
             Text("OpenCode").tag(Service.go)

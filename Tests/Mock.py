@@ -183,7 +183,24 @@ class Mock(BaseHTTPRequestHandler):
                 "function": {"name": name, "arguments": json.dumps(args)}
             }]
 
-        if data["model"] in ("bad-plan", "bad-batch"):
+        if data["model"] == "skill-check":
+            assert "NeverShare" not in json.dumps(data)
+            assert any(t["function"]["name"] == "read_skill" for t in data["tools"])
+            if last["role"] == "user":
+                assert "PinBody" in last["content"] and "AutoBody" not in last["content"]
+                if "VoiceOver" in last["content"]:
+                    assert "Candidate 2 Accessibility" in last["content"]
+                    # Apple On-Device used the display name, then the project file reader.
+                    tool("read_skill", number="2", path="Accessibility", offset="0")
+                else:
+                    assert "Candidate" not in last["content"]
+                    msg["content"] = "Only the pin"
+            elif "AutoBody" in last["content"]:
+                tool("read_file", path="references/example.md")
+            else:
+                assert last["content"] == "Detailed guidance"
+                msg["content"] = "Used reference"
+        elif data["model"] in ("bad-plan", "bad-batch"):
             correcting = "invalid tool calls" in data["messages"][0]["content"]
             if data["model"] == "bad-batch":
                 tool("create_file", path="Unexpected.swift", text="bad")

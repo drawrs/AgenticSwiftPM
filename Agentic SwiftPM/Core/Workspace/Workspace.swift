@@ -34,6 +34,7 @@ final class Access {
   let disk: Project
   let id: UUID
   let archive: URL
+  let skills: SkillStore
   var chats = [Conversation()]
   var waiting = [Request]()
   var current: Request?
@@ -90,8 +91,10 @@ final class Access {
   var seen = [String: String]()
   var blocked = Set<String>()
   init(
-    _ url: URL, access: Access, storage: URL = .applicationSupportDirectory, identity: UUID? = nil
+    _ url: URL, access: Access, storage: URL = .applicationSupportDirectory, identity: UUID? = nil,
+    skills: SkillStore? = nil
   ) {
+    self.skills = skills ?? SkillStore(storage: storage)
     webIndex = WebIndex(storage: storage == .applicationSupportDirectory ? .cachesDirectory : storage)
     id = identity ?? UUID()
     archive = storage.appendingPathComponent(
@@ -195,7 +198,27 @@ final class Access {
     tabs.removeAll { $0 === doc }
     if selected === doc { selected = tabs.last }
   }
-  func tool(_ name: String, _ args: [String: String], _ run: UUID) async throws -> String {
+  func tool(_ name: String, _ args: [String: String], _ run: UUID, skillReads: ToolRun? = nil) async throws -> String {
+    func skillResult(_ value: String) throws -> String {
+      if let path = args["path"], skillReads?.repeatedSkillRead(args) == true {
+        throw RepeatedSkillRead(path: path, excerpt: String(value.prefix(3000)))
+      }
+      return value
+    }
+    if name == "read_skill" {
+      guard current?.id == run, var selection = current?.skills else { throw ToolError("No available skills.") }
+      let result = try selection.read(args, store: skills)
+      current?.skills = selection
+      return try skillResult(result)
+    }
+    // Skill reads must never authorize edits or enter project diagnosis history.
+    if name == "read_file", current?.id == run, let selection = current?.skills,
+      let path = args["path"], !files.contains(path), !tabs.contains(where: { $0.path == path }),
+      let skill = try selection.activeResource(path, store: skills) {
+      let value = try SkillSelection.readResource(path, in: skill, store: skills, offset: 0)
+      note("Read \(path) from \(skill.name)")
+      return try skillResult(value)
+    }
     if name == "web_search" {
       return try await searchWeb(args["query"] ?? "", run: run)
     }

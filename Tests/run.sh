@@ -3,7 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$work"' EXIT
-xcrun swiftc -parse-as-library -default-isolation MainActor \
+source Tests/dependencies.sh
+xcrun swiftc "${zip_flags[@]}" -parse-as-library -default-isolation MainActor \
   "Agentic SwiftPM"/Core/*/*.swift \
   Tests/*Checks.swift -o "$work/checks"
 # The parts share nothing, so each gets its own server and they run together.

@@ -235,7 +235,7 @@ struct QueueView: View {
       Text("Connect \(destination.name) in Settings to retry with it.").foregroundStyle(.secondary)
     } else {
       if !destination.staysOnDevice {
-        Text("\(destination.address) will receive this request, recent chat, attachments and requested files for this task only.")
+        Text("\(destination.address) will receive this request, recent chat, attachments, shortlisted skill details, active skill content and requested files for this task only.")
       }
       Button(destination.apple == .cloud ? "Use Apple Cloud for This Task" : "Retry with \(destination.name)") {
         space.retry(task.id, with: destination)

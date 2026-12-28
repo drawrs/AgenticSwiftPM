@@ -130,7 +130,7 @@ struct ChatPane: View {
         Button("Cancel", role: .cancel) {}
       } message: { destination in
         Text(
-          "\(destination.provider.name) at \(destination.provider.address) will receive recent messages, your prompt, attachments, pictures and requested project files."
+          "\(destination.provider.name) at \(destination.provider.address) will receive recent messages, your prompt, attachments, pictures, shortlisted skill details, active skill content and requested project files."
         )
       }
       .alert("Keep your draft in this chat?", isPresented: Binding(
@@ -258,6 +258,10 @@ struct ChatPane: View {
         Text(verbatim: entry.appliesTo == nil ? entry.text : "Apply Fix").textSelection(.enabled).padding(12).background(
           Color.accentColor.opacity(0.14), in: .rect(cornerRadius: 18))
       } else {
+        if let names = entry.automaticSkills {
+          Label("Used " + names.joined(separator: ", "), systemImage: "sparkles")
+            .font(.caption).foregroundStyle(.secondary)
+        }
         AgentReply(source: entry.text).equatable().textSelection(.enabled)
       }
       if entry.role == "user" || finished(entry) { actions(entry) }
@@ -497,6 +501,7 @@ struct ChatPane: View {
           }
         }
       }
+      SkillPins(space: space, chat: chat)
       if !chat.data.attachments.isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack {
@@ -534,12 +539,20 @@ struct ChatPane: View {
         .onSubmit { typing = true }
       HStack(spacing: 8) {
         Menu {
+          Menu("Skills", systemImage: "sparkles") {
+            if space.skills.items.isEmpty {
+              Button("Install in Settings") { settings = true }
+            }
+            ForEach(space.skills.items) { item in
+              Toggle(item.name, isOn: SkillPins.binding(item, space: space, chat: chat))
+            }
+          }
           Button("Photo", systemImage: "photo") { photos = true }
           Button("Picture from Files", systemImage: "folder") { images = true }
           Button("Paste Picture", systemImage: "doc.on.clipboard") { pastePicture() }
           Button("Project File", systemImage: "doc") { chooseFile() }
         } label: {
-          Label("Add file or picture", systemImage: "plus").labelStyle(.iconOnly)
+          Label("Add file, picture or skill", systemImage: "plus").labelStyle(.iconOnly)
             .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         // A shortcut inside a closed menu does not fire, so it has its own invisible button.

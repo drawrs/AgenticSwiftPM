@@ -52,6 +52,9 @@ extension Workspace {
       throw Issue("Unsupported project history.")
     }
     chats = snapshot.chats.map { Conversation($0) }
+    for chat in chats {
+      chat.data.skillPins?.removeAll { id in !skills.items.contains { $0.id == id } }
+    }
     waiting = snapshot.waiting
     current = snapshot.active
     needsRecovery = current != nil || !waiting.isEmpty

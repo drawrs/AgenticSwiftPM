@@ -113,6 +113,7 @@ struct Entry: Identifiable, Codable {
   /// Files whose changes from this task the student took back with Undo.
   var undone: [String]?
   var needsSource: Bool?
+  var automaticSkills: [String]?
 
   var finishedPlan: Bool {
     role == "assistant" && mode == .plan && planReply?.isFinished == true
@@ -130,6 +131,7 @@ struct Entry: Identifiable, Codable {
 struct Transcript: Codable {
   var id = UUID()
   var title = "New chat"
+  var skillPins: [UUID]?
   var pinned = false
   var archived = false
   var draft = "" {
@@ -204,6 +206,7 @@ struct Request: Identifiable, Codable {
   var appliesTo: UUID?
   var diagnosis: [String: Data]?
   let attachments: [Attachment]
+  var skills: SkillSelection?
   var approvedTransfer = false
   var turn: Data?
   var readVersions: [String: Data]?

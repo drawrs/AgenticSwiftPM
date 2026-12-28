@@ -76,6 +76,7 @@ struct RecentProject: Identifiable, Codable {
   private var opening = Set<String>()
   private var active = Set<UUID>()
   private var generation = 0
+  let skills: SkillStore
   let storage: URL
   private var index: URL { storage.appendingPathComponent("Projects.json") }
   var issue: String?
@@ -83,6 +84,7 @@ struct RecentProject: Identifiable, Codable {
   var prepare: (Workspace) -> Void = { _ in }
   init(storage: URL = .applicationSupportDirectory) {
     self.storage = storage
+    skills = SkillStore(storage: storage)
     if FileManager.default.fileExists(atPath: index.path) {
       do {
         recent = try JSONDecoder().decode([RecentProject].self, from: Data(contentsOf: index))
@@ -165,7 +167,7 @@ struct RecentProject: Identifiable, Codable {
     if migrate && link == nil && existing == nil && fm.fileExists(atPath: legacy(url).path) {
       try fm.copyItem(at: legacy(url), to: journal)
     }
-    let item = Workspace(url, access: grant, storage: storage, identity: id)
+    let item = Workspace(url, access: grant, storage: storage, identity: id, skills: skills)
     try await item.load()
     let record = RecentProject(
       id: id, path: url.path, fingerprint: fingerprint,

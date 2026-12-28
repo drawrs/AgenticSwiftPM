@@ -10,6 +10,14 @@ final class ToolRun {
   /// Finished tool calls, saved with the task so it can carry on after an interruption. The
   /// session's own transcript only records a group of calls once all of them are done.
   var done = [History.Entry]()
+  private var skillReads = [[String: String]: Int]()
+
+  /// Count identical pages within this reply only. Different offsets are independent.
+  func repeatedSkillRead(_ arguments: [String: String]) -> Bool {
+    skillReads[arguments, default: 0] += 1
+    return skillReads[arguments, default: 0] >= 3
+  }
+
   /// Every reply with tool calls so far, as the service sent it.
   var replies = [JSON]()
   /// The first problem that ends the task. Calls after it must not run.

@@ -27,6 +27,7 @@ import Foundation
       try value.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
     }
     if let port = CommandLine.arguments.dropFirst().first {
+      try await skillChecks(root, storage: tmp.appendingPathComponent("SkillChecks"), port: port)
       try await searchProviders(tmp.appendingPathComponent("Providers"))
       try await webSearch(tmp.appendingPathComponent("WebChecks"), port: port)
       try await invalidCalls(root, storage: tmp.appendingPathComponent("InvalidCalls"), port: port)
