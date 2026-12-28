@@ -26,6 +26,22 @@ extension Checks {
         && WebQuery("look up Swift and UIKit", refinement: "UIKit protectedProject")?.keywords
           == "uikit documentation",
       "discard sensitive text and model-only terms")
+    func asks(_ prompt: String) -> Bool {
+      Request(
+        chat: UUID(), prompt: prompt, mode: .agent, provider: .firstRun, attachments: []
+      ).requestsWeb
+    }
+    try require(
+      [
+        "Build fireworks. Do not search the web.", "Don’t search online", "no web search, please",
+        "Build it without searching the web", "Tidak perlu cari di internet",
+        "Use the latest Swift, no need to do a web search",
+      ].allSatisfy { !asks($0) }
+        && [
+          "Search the web for SwiftUI charts", "Don't forget to search the web",
+          "I don't know, search online", "Tolong cari di internet", "No idea. Web search it",
+        ].allSatisfy(asks),
+      "declining a web search does not start one")
     try require(
       !general.request.relevant(
         URL(string: "https://example.org/wwdc25")!, title: "WWDC25 highlights", excerpt: summary)

@@ -42,10 +42,17 @@ extension Request {
       && ["sample", "example", "contoh"].contains(where: text.contains)
   }
 
+  private static let declinedSearch =
+    #"\b(do not|don['’]?t|never|no need to|without|no|jangan|tanpa|(tidak|tak|ga|gak|nggak|enggak) (usah|perlu))\s+"#
+    + #"((need to|have to|bother to|do|perform|run|use|using|doing|a|any|the)\s+)*"#
+    + #"(search(ing)? (the web|online)|web search(ing)?|brows(e|ing) the web|cari di (internet|web)|deep research)"#
+
   /// Start explicit research before generation, even if a small model would skip the tool.
   var requestsWeb: Bool {
     guard supportsWeb else { return false }
     let text = prompt.lowercased()
+    // "Do not search the web" contains a search phrase but asks for the opposite.
+    if text.range(of: Self.declinedSearch, options: .regularExpression) != nil { return false }
     return [
       "search the web", "search online", "cari di internet", "cari di web",
       "web search", "browse the web", "cari tahu update", "deep research", "riset mendalam",
