@@ -2,6 +2,8 @@
 
 An app for students aged 12 to 18 to make Swift Playgrounds apps with help from AI. The AI makes a change, then explains it. Students can see, edit and undo every change.
 
+**[Try the beta on TestFlight](https://testflight.apple.com/join/dPRVGb4A)**
+
 ![A tour of Agentic SwiftPM on iPad](docs/screenshots/tour.gif)
 
 | Start a project | Ask for a change |
@@ -12,9 +14,27 @@ An app for students aged 12 to 18 to make Swift Playgrounds apps with help from 
 | **Approve web access** | **Choose an AI service** |
 | ![Web search permission prompt](docs/screenshots/permission.png) | ![Settings](docs/screenshots/settings.png) |
 
-[Watch a demo on a real iPad](docs/demo/ipad/fireworks-ipad.mp4): two prompts build a fireworks show that runs in Swift Playground.
+## Demo on a real iPad
+
+Two prompts build a fireworks show that runs in Swift Playground. The GIF is sped up; [watch the video](docs/demo/ipad/fireworks-ipad.mp4) for more detail.
+
+![Building a fireworks show on an iPad with two prompts](docs/demo/ipad/fireworks-ipad.gif)
 
 ![The finished fireworks show](docs/demo/ipad/06-grand-finale.png)
+
+## Version control
+
+Every change can be checked and taken back, with no Git knowledge needed. Versions are saved on the device only.
+
+- **Change history:** see what each AI change did, line by line, and undo it.
+- **Saved versions:** name a working version and compare it with your current files.
+- **Restore:** preview a restore, then choose which files to bring back.
+
+![Change history showing the lines one AI change added, with undo](docs/screenshots/version-history.png)
+
+| Compare versions | Preview a restore |
+| --- | --- |
+| ![Versions screen comparing a saved version with current files](docs/screenshots/version-compare.png) | ![Restore preview with a changed file selected](docs/screenshots/version-restore.png) |
 
 ## Getting started
 
