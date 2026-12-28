@@ -4,6 +4,8 @@ An app for students aged 12 to 18 to make Swift Playgrounds apps with help from 
 
 **[Try the beta on TestFlight](https://testflight.apple.com/join/dPRVGb4A)**
 
+> **Disclaimer:** in our testing, Apple's on-device and cloud Foundation Models did not give very good results. We recommend a third-party API, such as [OpenCode Go](https://opencode.ai). The fireworks demo and the version control screenshots use DeepSeek V4.1 Flash through OpenCode Go. The counter project screenshots were made with Apple's on-device model.
+
 ![A tour of Agentic SwiftPM on iPad](docs/screenshots/tour.gif)
 
 | Start a project | Ask for a change |
