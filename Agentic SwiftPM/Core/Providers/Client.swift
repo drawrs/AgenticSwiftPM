@@ -119,6 +119,8 @@ struct Client {
     tool("search", "Search project text.", ["query"]),
     tool("read_file", "Read a relative UTF-8 file before editing.", ["path"]),
   ]
+  static let webTool = tool("web_search",
+    "Search public sources for current facts. Use concise keywords. Include topic and year. Never include project data.", ["query"])
   static let reviewTool = tool(
     "review_changes", "Show the most recent agent task's file diffs.", [])
   static let tools =

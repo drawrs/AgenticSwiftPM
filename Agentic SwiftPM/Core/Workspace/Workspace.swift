@@ -37,6 +37,12 @@ final class Access {
   var chats = [Conversation()]
   var waiting = [Request]()
   var current: Request?
+  var webPrompt: WebPermission?
+  var webDefaults = UserDefaults.standard
+  var crawler = WebCrawler()
+  var webCoordinator = WebSearchCoordinator()
+  @ObservationIgnored var searchingRun: UUID?
+  let webIndex: WebIndex
   var needsRecovery = false
   var foreground = true
   /// The system is letting tasks continue while the app is not in front.
@@ -86,6 +92,7 @@ final class Access {
   init(
     _ url: URL, access: Access, storage: URL = .applicationSupportDirectory, identity: UUID? = nil
   ) {
+    webIndex = WebIndex(storage: storage == .applicationSupportDirectory ? .cachesDirectory : storage)
     id = identity ?? UUID()
     archive = storage.appendingPathComponent(
       "Chats/\(identity?.uuidString ?? Project.legacyKey(url)).json")
@@ -189,6 +196,13 @@ final class Access {
     if selected === doc { selected = tabs.last }
   }
   func tool(_ name: String, _ args: [String: String], _ run: UUID) async throws -> String {
+    if name == "web_search" {
+      return try await searchWeb(args["query"] ?? "", run: run)
+    }
+    if ["create_file", "replace_text"].contains(name), let task = current,
+      task.webBlocked == true || (task.requestsWeb && task.webContext == nil) {
+      throw ToolError(Self.missingSource)
+    }
     // Pick up edits made in another app, such as Swift Playgrounds, while this one was away.
     if !foreground { await refresh() }
     if let mode = current?.mode, mode != .agent {

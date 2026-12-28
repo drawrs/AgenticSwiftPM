@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SettingsView: View {
+  @AppStorage(WebPermission.key) private var alwaysAllowWeb = false
   @State var provider: Provider
   var commit: (Provider) -> Void
   @State private var key = ""
@@ -43,6 +44,13 @@ struct SettingsView: View {
         } header: {
           Text("AI service")
         }
+        Section {
+          Toggle("Always allow web search", isOn: $alwaysAllowWeb)
+        } header: {
+          Text("Web search")
+        } footer: {
+          Text(WebPermission.explanation)
+        }
         if let mode = provider.apple {
           Section {
             Picker(
@@ -61,7 +69,7 @@ struct SettingsView: View {
           } footer: {
             Text(
               mode == .device
-                ? "Private and works offline. Nothing leaves this device. Best for short questions and small changes."
+                ? "The model works offline. Web search connects to websites with your permission. Best for short questions and small changes."
                 : "Apple's larger model, run on Private Cloud Compute. Needs the internet and has a daily limit."
             )
           }

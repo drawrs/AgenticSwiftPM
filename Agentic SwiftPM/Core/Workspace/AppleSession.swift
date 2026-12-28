@@ -45,11 +45,19 @@ extension Workspace {
   func finishAppleReply(_ task: Request, respond: (String?) async throws -> String) async throws -> String {
     var followUp: String?
     var stalled = 0
+    var reminded = false
     while true {
       try Task.checkCancellation()
       let before = current?.step
       let reply = try await respond(followUp)
       try Task.checkCancellation()
+      if !reminded, task.isLocalBuild, task.wantsSwiftUISample, current?.webContext != nil,
+        current?.webBlocked == false, !history.contains(where: { $0.run == task.id }),
+        reply.contains("?") || reply.contains("```") {
+        reminded = true
+        followUp = "The original Build request already authorizes adding the sample. If the documentation is sufficient, call create_file with path SwiftUISample.swift and the complete SwiftUI example now."
+        continue
+      }
       guard task.asksToInspect(reply) else { return reply }
       stalled = current?.step == before ? stalled + 1 : 0
       guard stalled < 3 else { throw ModelCapacityError.stalledBuild }

@@ -41,6 +41,26 @@ When the AI has inspected the code and proposed a fix, **Apply Fix** submits a s
 
 In other modes, the plus button can attach up to four pictures to a message: from Photos, from Files, or a copied one. They are shrunk before sending, and location and camera details are removed. The AI service must accept images. Do not share photos of people or anything showing personal details.
 
+### Research in Ask and Build
+
+Try “Cari tahu update SwiftUI di WWDC 2026 lalu buatkan sample codenya”. Ask shows a sample in chat. Build can add a Swift file to the open project. Open the cited page to check availability and test the example in your SDK. Conference examples can use names from prerelease SDKs.
+
+**Web search in Debug and Release builds.** General questions start with You.com, technical questions with Exa, and explicit deep research with Tavily. They use keyless remote services over HTTPS with no separate backend. Free limits and availability can change. Review provider terms and age restrictions before distribution to students.
+
+| Question | First | Second | Third |
+| --- | --- | --- | --- |
+| General | You.com | Exa | Tavily |
+| Technical | Exa | You.com | Tavily |
+| Deep research | Tavily | Exa | You.com |
+
+The app switches on errors, timeout, quota limits or insufficient evidence. Each external attempt gets at most 5 seconds. The native crawler gets up to 20 seconds as the final fallback. The shared 35-second search deadline starts after consent. Model generation is separate. Deep research asks for at least two distinct URLs. A supplied public HTTPS link goes straight to the reader.
+
+Choose **Allow for This Task**, **Always Allow**, or **Deny**. Turn off **Settings → Web search → Always allow web search** to restore the prompt. The old local permission does not enable third-party search. Review the keywords before allowing search. All three services may receive them. Automatic filtering is imperfect. Keep sensitive details out of web requests. Websites receive page requests. Cloud models receive relevant excerpts. The client does not attach project files, model keys or conversation history to search requests.
+
+The native crawler starts at Apple Developer, Swift.org, MDN, Wikipedia and GitHub Docs. It checks site exclusions, reads static HTML, follows links up to two levels deep and limits each crawl to 12 visits and each response to 1 MB. It uses a local index of up to 80 recent results from the last seven days to rediscover pages. External search results stay out of that index. Excerpts may be retained in task history.
+
+Coverage depends on accessible links. If the agent needs more evidence, paste a documentation excerpt or send a public HTTPS link in the same chat. Plan, Check and Fix My Error do not use the web tool.
+
 ### Build → Run → Fix
 
 Choose **Run** beside the latest completed change in chat. Run saves open edits. The first Run sends the project to Swift Playground. Repeat runs for the same project try to switch back without opening another window. If Swift Playground shows the wrong project or you closed its window, choose **Reopen Project in Swift Playground** from the toolbar menu. If an **Open In** menu appears, choose Swift Playgrounds. **Tap Run inside Swift Playgrounds** to try the app. If saving or opening fails, resolve the problem and try Run again.

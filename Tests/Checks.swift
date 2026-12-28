@@ -27,6 +27,8 @@ import Foundation
       try value.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
     }
     if let port = CommandLine.arguments.dropFirst().first {
+      try await searchProviders(tmp.appendingPathComponent("Providers"))
+      try await webSearch(tmp.appendingPathComponent("WebChecks"), port: port)
       try await invalidCalls(root, storage: tmp.appendingPathComponent("InvalidCalls"), port: port)
       try await selectedPlan(root, storage: tmp.appendingPathComponent("PlanSelection"), port: port)
       try await pairedBuild(tmp.appendingPathComponent("BatchChecks"), port: port)
@@ -37,7 +39,6 @@ import Foundation
     try await versions(in: tmp.appendingPathComponent("VersionChecks"))
     try await runCopies(tmp.appendingPathComponent("Run Copies"))
     try await runFeedback(root, storage: tmp.appendingPathComponent("Feedback"))
-    try await screenshotTest()
     try planControls()
     try write("ContentView.swift", "hello")
     try write("Secrets.swift", "forbidden")
@@ -279,5 +280,7 @@ import Foundation
       try await libraryAndRecovery(root: root, other: other, tmp: tmp, path: path, provider: provider)
       try await streamingAndErrors(provider: provider)
     }
+    // Vision can retain a large temporary model cache until this process exits.
+    try await screenshotTest()
   }
 }

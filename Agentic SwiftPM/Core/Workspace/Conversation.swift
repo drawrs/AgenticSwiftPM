@@ -112,6 +112,7 @@ struct Entry: Identifiable, Codable {
   var planID: UUID?
   /// Files whose changes from this task the student took back with Undo.
   var undone: [String]?
+  var needsSource: Bool?
 
   var finishedPlan: Bool {
     role == "assistant" && mode == .plan && planReply?.isFinished == true
@@ -209,6 +210,15 @@ struct Request: Identifiable, Codable {
   var step = 0
   var started = false
   var failure: String?
+  var webAllowed: Bool?
+  var webConsentScope: String?
+  var webDeadline: Date?
+  var webQueryKey: String?
+  var webFailure: String?
+  var webBlocked: Bool?
+  var webContext: String?
+  var webSources: [URL]?
+  var webExample: String?
 }
 
 struct Archive: Codable {

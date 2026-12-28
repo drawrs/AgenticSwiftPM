@@ -81,6 +81,15 @@ struct ChatPane: View {
         }.padding(.vertical, 8).chatColumn()
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .alert("Allow web search?", isPresented: Binding(
+        get: { space.webPrompt != nil && space.foreground }, set: { _ in }
+      ), presenting: space.webPrompt) { prompt in
+        Button("Allow for This Task") { space.answerWebPermission(prompt.id, .once) }
+        Button("Always Allow") { space.answerWebPermission(prompt.id, .always) }
+        Button("Deny", role: .cancel) { space.answerWebPermission(prompt.id, .deny) }
+      } message: { prompt in
+        Text(prompt.message)
+      }
       .alert("Apple Intelligence is unavailable", isPresented: Binding(
         get: { unavailable != nil }, set: { if !$0 { unavailable = nil } }
       )) {

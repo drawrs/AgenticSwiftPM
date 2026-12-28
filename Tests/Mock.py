@@ -196,6 +196,20 @@ class Mock(BaseHTTPRequestHandler):
                 msg["content"] = json.dumps({"type": "plan", "markdown": "Restyle the view."})
             else:
                 tool("search", query=["view"])
+        elif data["model"] == "web-overview":
+            assert "WWDC26 highlights" in last["content"] and "Foundation Models" in last["content"]
+            msg["content"] = "Apple discussed updates to Siri and Xcode."
+        elif data["model"] == "web-test":
+            names = [t["function"]["name"] for t in data["tools"]]
+            assert "web_search" in names
+            if last["role"] == "user":
+                assert "Hello & welcome" in last["content"]
+                if "create_file" in names:
+                    tool("create_file", path="Example.swift", text="import SwiftUI")
+                else:
+                    msg["content"] = "A SwiftUI example"
+            else:
+                msg["content"] = "Created the example"
         elif data["model"] == "selected-plan":
             messages = data["messages"]
             assert last["role"] == "user"
@@ -254,7 +268,7 @@ class Mock(BaseHTTPRequestHandler):
             else:
                 msg["content"] = "Swift cannot find score.\n**Proposed fix:** Declare score."
         elif data["model"] == "readonly":
-            assert all(t["function"]["name"] in ("read_file", "search", "list_files", "review_changes") for t in data["tools"])
+            assert all(t["function"]["name"] in ("read_file", "search", "list_files", "review_changes", "web_search") for t in data["tools"])
             tool("create_file", path="Bad.swift", text="bad")
         elif data["model"] == "picture":
             content = last["content"]
